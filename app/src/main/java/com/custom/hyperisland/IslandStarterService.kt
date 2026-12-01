@@ -8,23 +8,23 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
-import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
 import android.widget.Toast
 
 class IslandStarterService : AccessibilityService() {
 
     private lateinit var audioManager: AudioManager
-    private lateinit var mediaSessionManager: MediaSessionManager
     private val handler = Handler(Looper.getMainLooper())
 
     private val allowedApps = mapOf(
         "com.spotify.music" to "Spotify",
-        "com.miui.player" to "Mi Music"
+        "com.miui.player" to "Mi Music",
+        "com.custom.hyperisland" to "HyperIsland"
     )
 
     private var lastToastTime = 0L
@@ -48,8 +48,6 @@ class IslandStarterService : AccessibilityService() {
     override fun onServiceConnected() {
         super.onServiceConnected()
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        mediaSessionManager =
-            getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
 
         val filter = IntentFilter("android.media.VOLUME_CHANGED_ACTION")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -67,24 +65,24 @@ class IslandStarterService : AccessibilityService() {
     }
 
     private fun checkAndPauseIfMuted() {
+        if (!::audioManager.isInitialized) return
         val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
         if (currentVolume > 0) return
 
-        val tokenComponent = ComponentName(this, MediaTokenListener::class.java)
-        val controllers = try {
-            mediaSessionManager.getActiveSessions(tokenComponent)
-        } catch (_: SecurityException) {
-            return
-        }
+        val controllers = MediaTokenListener.getActiveMediaControllers(this)
+        val pausedLabels = mutableListOf<String>()
 
         for (controller in controllers) {
             val appLabel = allowedApps[controller.packageName] ?: continue
             val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
             if (isPlaying) {
                 controller.transportControls.pause()
-                showMinimalToast("Volume 0 — $appLabel Paused")
-                break
+                pausedLabels.add(appLabel)
             }
+        }
+
+        if (pausedLabels.isNotEmpty()) {
+            showMinimalToast("Volume 0 — ${pausedLabels.joinToString(", ")} Paused")
         }
     }
 
@@ -103,7 +101,20 @@ class IslandStarterService : AccessibilityService() {
         try {
             unregisterReceiver(volumeReceiver)
         } catch (_: Exception) {}
-        audioManager.unregisterAudioPlaybackCallback(playbackCallback)
+        if (::audioManager.isInitialized) {
+            audioManager.unregisterAudioPlaybackCallback(playbackCallback)
+        }
         super.onDestroy()
+    }
+
+    companion object {
+        fun isEnabled(context: Context): Boolean {
+            val expected = ComponentName(context, IslandStarterService::class.java).flattenToString()
+            val enabledServices = Settings.Secure.getString(
+                context.contentResolver,
+                Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
+            ) ?: return false
+            return enabledServices.split(':').any { it.equals(expected, ignoreCase = true) }
+        }
     }
 }
