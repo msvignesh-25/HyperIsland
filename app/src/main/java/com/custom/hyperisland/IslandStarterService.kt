@@ -8,19 +8,21 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
+import android.media.session.MediaController
 import android.media.session.PlaybackState
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
 import android.view.accessibility.AccessibilityEvent
-import android.widget.Toast
+import kotlin.math.roundToInt
 
 class IslandStarterService : AccessibilityService() {
 
     private lateinit var audioManager: AudioManager
     private val handler = Handler(Looper.getMainLooper())
     private var bluetoothSmartManager: BluetoothSmartManager? = null
+    private var bottomCardManager: BottomCardManager? = null
 
     private val allowedApps = mapOf(
         "com.spotify.music" to "Spotify",
@@ -58,6 +60,7 @@ class IslandStarterService : AccessibilityService() {
         }
 
         audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
+        bottomCardManager = BottomCardManager(this)
         bluetoothSmartManager = BluetoothSmartManager(this).also { it.register() }
         checkAndPauseIfMuted()
     }
@@ -73,6 +76,7 @@ class IslandStarterService : AccessibilityService() {
 
         val controllers = MediaTokenListener.getActiveMediaControllers(this)
         val pausedLabels = mutableListOf<String>()
+        val pausedControllers = mutableListOf<MediaController>()
 
         for (controller in controllers) {
             val appLabel = allowedApps[controller.packageName] ?: continue
@@ -80,20 +84,33 @@ class IslandStarterService : AccessibilityService() {
             if (isPlaying) {
                 controller.transportControls.pause()
                 pausedLabels.add(appLabel)
+                pausedControllers.add(controller)
             }
         }
 
         if (pausedLabels.isNotEmpty()) {
-            showMinimalToast("Volume 0 — ${pausedLabels.joinToString(", ")} Paused")
+            showVolumeZeroPill(pausedLabels.joinToString(", "), pausedControllers)
         }
     }
 
-    private fun showMinimalToast(message: String) {
+    private fun showVolumeZeroPill(
+        appLabel: String,
+        pausedControllers: List<MediaController>
+    ) {
         val now = System.currentTimeMillis()
         if (now - lastToastTime < 1500) return
         lastToastTime = now
-        handler.post {
-            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
+
+        bottomCardManager?.showVolumeZeroPill(appLabel) {
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+            val targetVol = (maxVol * 0.30f).roundToInt().coerceAtLeast(1)
+            audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+            pausedControllers.forEach { controller ->
+                try {
+                    controller.transportControls.play()
+                } catch (_: Exception) {
+                }
+            }
         }
     }
 
@@ -108,6 +125,8 @@ class IslandStarterService : AccessibilityService() {
         }
         bluetoothSmartManager?.unregister()
         bluetoothSmartManager = null
+        bottomCardManager?.dismiss()
+        bottomCardManager = null
         super.onDestroy()
     }
 

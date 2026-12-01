@@ -27,6 +27,7 @@ android {
 dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.appcompat:appcompat:1.7.0")
+    implementation("androidx.recyclerview:recyclerview:1.3.2")
 
     // Media3 (ExoPlayer + MediaSession) for 100% offline playback & HyperIsland notch integration
     val media3Version = "1.5.1"

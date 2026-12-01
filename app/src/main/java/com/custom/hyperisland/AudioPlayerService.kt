@@ -42,6 +42,18 @@ class AudioPlayerService : MediaSessionService() {
             override fun onAudioSessionIdChanged(audioSessionId: Int) {
                 currentAudioSessionId = audioSessionId
             }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                syncWidget(player)
+            }
+
+            override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                syncWidget(player)
+            }
+
+            override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
+                syncWidget(player)
+            }
         })
 
         val launchIntent = Intent(this, MainActivity::class.java).apply {
@@ -57,6 +69,50 @@ class AudioPlayerService : MediaSessionService() {
         mediaSession = MediaSession.Builder(this, player)
             .setSessionActivity(sessionActivityPendingIntent)
             .build()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val player = mediaSession?.player
+        when (intent?.action) {
+            MusicWidgetProvider.ACTION_PLAY_PAUSE -> {
+                if (player == null || player.mediaItemCount == 0) {
+                    openMainActivity()
+                } else if (player.isPlaying) {
+                    player.pause()
+                } else {
+                    player.play()
+                }
+            }
+            MusicWidgetProvider.ACTION_NEXT -> {
+                if (player != null && player.hasNextMediaItem()) {
+                    player.seekToNextMediaItem()
+                }
+            }
+            MusicWidgetProvider.ACTION_PREV -> {
+                if (player != null && player.hasPreviousMediaItem()) {
+                    player.seekToPreviousMediaItem()
+                }
+            }
+        }
+        return super.onStartCommand(intent, flags, startId)
+    }
+
+    private fun syncWidget(player: Player) {
+        val meta = player.mediaMetadata
+        MusicWidgetProvider.updateAllWidgets(
+            context = this,
+            title = meta.title?.toString(),
+            artist = meta.artist?.toString(),
+            isPlaying = player.isPlaying,
+            artUri = meta.artworkUri
+        )
+    }
+
+    private fun openMainActivity() {
+        val intent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        startActivity(intent)
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaSession? {

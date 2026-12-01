@@ -1,0 +1,71 @@
+package com.custom.hyperisland
+
+import android.os.CountDownTimer
+import java.util.concurrent.CopyOnWriteArraySet
+
+/**
+ * Singleton Sleep Timer manager with live countdown ticks and auto-pause callback.
+ */
+object SleepTimerManager {
+
+    interface Listener {
+        fun onSleepTimerTick(remainingMs: Long)
+        fun onSleepTimerFinished()
+    }
+
+    private val listeners = CopyOnWriteArraySet<Listener>()
+    private var timer: CountDownTimer? = null
+    private var remainingMs: Long = 0L
+    private var onFinishAction: (() -> Unit)? = null
+
+    fun start(minutes: Int, onFinish: () -> Unit) {
+        cancel()
+        val durationMs = minutes.coerceAtLeast(1) * 60_000L
+        remainingMs = durationMs
+        onFinishAction = onFinish
+
+        timer = object : CountDownTimer(durationMs, 1000L) {
+            override fun onTick(millisUntilFinished: Long) {
+                remainingMs = millisUntilFinished
+                listeners.forEach { it.onSleepTimerTick(millisUntilFinished) }
+            }
+
+            override fun onFinish() {
+                remainingMs = 0L
+                timer = null
+                onFinishAction?.invoke()
+                onFinishAction = null
+                listeners.forEach { it.onSleepTimerFinished() }
+            }
+        }.start()
+
+        listeners.forEach { it.onSleepTimerTick(durationMs) }
+    }
+
+    fun cancel() {
+        timer?.cancel()
+        timer = null
+        remainingMs = 0L
+        onFinishAction = null
+        listeners.forEach { it.onSleepTimerTick(0L) }
+    }
+
+    fun isRunning(): Boolean = timer != null && remainingMs > 0L
+
+    fun getRemainingMs(): Long = remainingMs
+
+    fun formatRemaining(): String {
+        val totalSec = (remainingMs / 1000L).coerceAtLeast(0L)
+        val mins = totalSec / 60
+        val secs = totalSec % 60
+        return "%02d:%02d".format(mins, secs)
+    }
+
+    fun addListener(listener: Listener) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: Listener) {
+        listeners.remove(listener)
+    }
+}

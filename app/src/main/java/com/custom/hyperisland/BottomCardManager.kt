@@ -203,6 +203,52 @@ class BottomCardManager(private val context: Context) {
         }
     }
 
+    fun showVolumeZeroPill(
+        pausedAppLabel: String,
+        onUnmuteAndPlay: () -> Unit
+    ) {
+        mainHandler.post {
+            if (!Settings.canDrawOverlays(context)) {
+                Toast.makeText(context, "Volume 0 — $pausedAppLabel Paused", Toast.LENGTH_SHORT).show()
+                return@post
+            }
+
+            val pill = buildBaseCard().apply {
+                setPadding(dp(14), dp(10), dp(12), dp(10))
+            }
+
+            val row = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+
+            val tvMsg = TextView(context).apply {
+                text = "🔇  Vol 0 — $pausedAppLabel Paused"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    0,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    1f
+                ).apply { marginEnd = dp(8) }
+            }
+
+            val btnUnmute = createPillButton("🔊 30% & Play", "#2563EB", Color.WHITE) {
+                onUnmuteAndPlay()
+                dismiss()
+            }
+
+            row.addView(tvMsg)
+            row.addView(btnUnmute)
+            pill.addView(row)
+
+            showCardView(pill)
+        }
+    }
+
     fun dismiss() {
         mainHandler.post {
             mainHandler.removeCallbacks(autoDismissRunnable)
