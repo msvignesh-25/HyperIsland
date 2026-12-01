@@ -20,6 +20,7 @@ class IslandStarterService : AccessibilityService() {
 
     private lateinit var audioManager: AudioManager
     private val handler = Handler(Looper.getMainLooper())
+    private var bluetoothSmartManager: BluetoothSmartManager? = null
 
     private val allowedApps = mapOf(
         "com.spotify.music" to "Spotify",
@@ -57,6 +58,7 @@ class IslandStarterService : AccessibilityService() {
         }
 
         audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
+        bluetoothSmartManager = BluetoothSmartManager(this).also { it.register() }
         checkAndPauseIfMuted()
     }
 
@@ -104,6 +106,8 @@ class IslandStarterService : AccessibilityService() {
         if (::audioManager.isInitialized) {
             audioManager.unregisterAudioPlaybackCallback(playbackCallback)
         }
+        bluetoothSmartManager?.unregister()
+        bluetoothSmartManager = null
         super.onDestroy()
     }
 
