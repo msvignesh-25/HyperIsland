@@ -1,10 +1,13 @@
 package com.custom.hyperisland
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.Dialog
+import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
@@ -60,19 +63,24 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     private var displayedTracks: List<AudioTrack> = emptyList()
     private var searchQuery: String = ""
     private var sortOrder: TrackSortOrder = TrackSortOrder.TITLE_ASC
-    private var showingPlaylistsTab: Boolean = false
+    private enum class MainTab { SONGS, PLAYLISTS, DASHBOARD }
+    private var currentTab: MainTab = MainTab.SONGS
     private var openedPlaylist: Playlist? = null
 
     private lateinit var trackAdapter: TrackAdapter
     private lateinit var recyclerTracks: RecyclerView
     private lateinit var playlistsContainer: LinearLayout
     private lateinit var playlistsScroll: ScrollView
+    private lateinit var dashboardContainer: LinearLayout
+    private lateinit var dashboardScroll: ScrollView
     private lateinit var songsControlsRow: LinearLayout
     private lateinit var btnTabSongs: Button
     private lateinit var btnTabPlaylists: Button
+    private lateinit var btnTabDashboard: Button
     private lateinit var btnSort: Button
     private lateinit var btnTimerHeader: Button
     private lateinit var btnGrantAudio: Button
+    private lateinit var tvHeaderStatus: TextView
 
     // Mini-player views
     private lateinit var miniPlayerCard: LinearLayout
@@ -110,6 +118,29 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         refreshTabVisibility()
     }
 
+    private val btPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        updateHeaderStatusStrip()
+        if (currentTab == MainTab.DASHBOARD) renderDashboard()
+    }
+
+    private val apkPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri == null) return@registerForActivityResult
+        val candidate = LocalApkUpdater.inspectPickedUri(this, uri)
+        if (candidate == null) {
+            Toast.makeText(this, "Invalid APK file selected", Toast.LENGTH_SHORT).show()
+            return@registerForActivityResult
+        }
+        if (candidate.packageName != packageName) {
+            Toast.makeText(this, "APK belongs to ${candidate.packageName}, not HyperIsland", Toast.LENGTH_LONG).show()
+            return@registerForActivityResult
+        }
+        promptInstallCandidate(candidate)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
@@ -124,6 +155,8 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         if (allTracks.isEmpty() && LocalMusicRepository.hasAudioPermission(this)) {
             loadLocalLibrary()
         }
+        updateHeaderStatusStrip()
+        if (currentTab == MainTab.DASHBOARD) renderDashboard()
         refreshTabVisibility()
         mainHandler.post(progressUpdater)
     }
@@ -385,37 +418,25 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 val added = PlaylistRepository.addTrackToPlaylist(this, target.id, track.id)
                 val msg = if (added) "Added to ${target.name}" else "Already in ${target.name}"
                 Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                if (showingPlaylistsTab) renderPlaylistsList()
+                if (currentTab == MainTab.PLAYLISTS) renderPlaylistsList()
             }
             .show()
     }
 
-    private fun showQuickSetupDialog() {
-        val items = arrayOf(
-            "Accessibility Service (${if (IslandStarterService.isEnabled(this)) "Granted" else "Missing"})",
-            "Media Notification Access (${if (MediaTokenListener.isEnabled(this)) "Granted" else "Missing"})",
-            "Overlay Bottom Cards (${if (Settings.canDrawOverlays(this)) "Granted" else "Missing"})",
-            "Audio Storage (${if (LocalMusicRepository.hasAudioPermission(this)) "Granted" else "Missing"})",
-            "Bluetooth Connect & Scan (Request)"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Quick Setup & Permissions")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                    1 -> startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    2 -> startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
-                    3 -> audioPermLauncher.launch(LocalMusicRepository.requiredAudioPermission())
-                    4 -> requestBluetoothPermissions()
-                }
-            }
-            .setNegativeButton("Close", null)
-            .show()
+    private fun hasBluetoothPermissions(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_SCAN) ==
+                PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     private fun requestBluetoothPermissions() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val perms = arrayOf(
+            val perms = listOf(
                 Manifest.permission.BLUETOOTH_CONNECT,
                 Manifest.permission.BLUETOOTH_SCAN,
                 Manifest.permission.POST_NOTIFICATIONS
@@ -423,11 +444,125 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
             }.toTypedArray()
             if (perms.isNotEmpty()) {
-                requestPermissions(perms, 2001)
+                btPermLauncher.launch(perms)
             } else {
                 Toast.makeText(this, "Bluetooth permissions already granted", Toast.LENGTH_SHORT).show()
             }
         }
+    }
+
+    private fun updateHeaderStatusStrip() {
+        val acc = if (IslandStarterService.isEnabled(this)) "🟢" else "🟠"
+        val media = if (MediaTokenListener.isEnabled(this)) "🟢" else "🟠"
+        val audio = if (LocalMusicRepository.hasAudioPermission(this)) "🟢" else "🟠"
+        val bt = if (hasBluetoothPermissions()) "🟢" else "🟠"
+        tvHeaderStatus.text = "Offline  •  $acc Service  $media Media  $audio Audio  $bt BT"
+    }
+
+    private fun checkDownloadsForUpdate() {
+        val candidate = LocalApkUpdater.scanDownloadsForUpdate(this)
+        if (candidate != null) {
+            promptInstallCandidate(candidate)
+        } else {
+            AlertDialog.Builder(this)
+                .setTitle("No Newer APK in Downloads")
+                .setMessage("No newer HyperIsland APK was found in your Downloads folder.\n\nYou can also browse and pick a downloaded APK file directly.")
+                .setPositiveButton("Browse APK File") { _, _ ->
+                    apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive"))
+                }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun promptInstallCandidate(candidate: LocalApkUpdater.ApkCandidate) {
+        val (curCode, curName) = LocalApkUpdater.getCurrentVersionInfo(this)
+        val statusMsg = if (candidate.versionCode > curCode) {
+            "New update found!\n\nInstalled: v$curName (Build $curCode)\nFound: v${candidate.versionName} (Build ${candidate.versionCode})"
+        } else {
+            "APK inspected:\n\nInstalled: v$curName (Build $curCode)\nSelected: v${candidate.versionName} (Build ${candidate.versionCode})"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Local APK Update")
+            .setMessage(statusMsg)
+            .setPositiveButton("Install APK") { _, _ ->
+                if (!LocalApkUpdater.launchInstaller(this, candidate.file)) {
+                    Toast.makeText(this, "Allow 'Install unknown apps' first", Toast.LENGTH_SHORT).show()
+                    startActivity(
+                        Intent(
+                            Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:$packageName")
+                        )
+                    )
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showEditMacDialog() {
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        val etName = EditText(this).apply {
+            hint = "Headset Name (e.g. CMF Buds)"
+            setText(BluetoothSmartManager.getTargetName(this@MainActivity))
+            setSingleLine(true)
+        }
+        val etMac = EditText(this).apply {
+            hint = "MAC Address (e.g. 3C:B0:ED:BE:FE:42)"
+            setText(BluetoothSmartManager.getTargetMac(this@MainActivity))
+            setSingleLine(true)
+        }
+        container.addView(etName)
+        container.addView(etMac)
+
+        AlertDialog.Builder(this)
+            .setTitle("Priority Bluetooth Headset")
+            .setView(container)
+            .setPositiveButton("Save") { _, _ ->
+                val mac = etMac.text.toString().trim()
+                val name = etName.text.toString().trim()
+                if (mac.isNotEmpty()) {
+                    BluetoothSmartManager.setTargetDevice(this, mac, name)
+                    renderDashboard()
+                    Toast.makeText(this, "Saved $name ($mac)", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun showPairedDevicePicker() {
+        if (!hasBluetoothPermissions()) {
+            requestBluetoothPermissions()
+            return
+        }
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val bonded = try {
+            btManager?.adapter?.bondedDevices?.toList().orEmpty()
+        } catch (_: SecurityException) {
+            emptyList()
+        }
+        if (bonded.isEmpty()) {
+            Toast.makeText(this, "No paired Bluetooth devices found", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = bonded.map { "${it.name ?: "Unknown"} (${it.address})" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pick Priority Headset")
+            .setItems(labels) { _, which ->
+                val dev = bonded[which]
+                BluetoothSmartManager.setTargetDevice(
+                    this,
+                    dev.address,
+                    dev.name ?: BluetoothSmartManager.DEFAULT_TARGET_NAME
+                )
+                renderDashboard()
+            }
+            .show()
     }
 
     private fun showNowPlayingDialog() {
@@ -674,20 +809,23 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.DEFAULT_BOLD
         })
-        titleCol.addView(TextView(this).apply {
-            text = "Offline Player • Zero Network"
+        tvHeaderStatus = TextView(this).apply {
+            text = "Offline  •  Checking status…"
             setTextColor(Color.parseColor("#38BDF8"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        })
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            setOnClickListener {
+                currentTab = MainTab.DASHBOARD
+                openedPlaylist = null
+                renderDashboard()
+                refreshTabVisibility()
+            }
+        }
+        titleCol.addView(tvHeaderStatus)
 
         val btnEq = createFlatBtn("🎛 EQ", "#1E222B") { openSystemEqualizer() }
         btnTimerHeader = createFlatBtn("⏱ Timer", "#1E222B") { showSleepTimerDialog() }.apply {
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.WRAP_CONTENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { marginStart = dp(6) }
-        }
-        val btnSetup = createFlatBtn("⚙", "#1E222B") { showQuickSetupDialog() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
@@ -697,7 +835,6 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         header.addView(titleCol)
         header.addView(btnEq)
         header.addView(btnTimerHeader)
-        header.addView(btnSetup)
         root.addView(header)
 
         // Tabs Row
@@ -706,7 +843,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             setPadding(0, 0, 0, dp(10))
         }
         btnTabSongs = createFlatBtn("Songs", "#2563EB") {
-            showingPlaylistsTab = false
+            currentTab = MainTab.SONGS
             openedPlaylist = null
             applyFilterAndSort()
             refreshTabVisibility()
@@ -714,17 +851,28 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         btnTabPlaylists = createFlatBtn("Playlists", "#1E222B") {
-            showingPlaylistsTab = true
+            currentTab = MainTab.PLAYLISTS
             openedPlaylist = null
             renderPlaylistsList()
             refreshTabVisibility()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginStart = dp(8)
+                marginStart = dp(6)
+            }
+        }
+        btnTabDashboard = createFlatBtn("Dashboard", "#1E222B") {
+            currentTab = MainTab.DASHBOARD
+            openedPlaylist = null
+            renderDashboard()
+            refreshTabVisibility()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
             }
         }
         tabsRow.addView(btnTabSongs)
         tabsRow.addView(btnTabPlaylists)
+        tabsRow.addView(btnTabDashboard)
         root.addView(tabsRow)
 
         // Search & Sort Row
@@ -821,6 +969,21 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         }
         root.addView(playlistsScroll)
 
+        // Dashboard Container
+        dashboardContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        dashboardScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            visibility = View.GONE
+            addView(dashboardContainer)
+        }
+        root.addView(dashboardScroll)
+
         // Docked Mini-Player
         miniPlayerCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -897,17 +1060,219 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
 
     private fun refreshTabVisibility() {
         val hasAudio = LocalMusicRepository.hasAudioPermission(this)
-        btnGrantAudio.visibility = if (!showingPlaylistsTab && !hasAudio) View.VISIBLE else View.GONE
+        btnGrantAudio.visibility = if (currentTab == MainTab.SONGS && !hasAudio) View.VISIBLE else View.GONE
 
-        val inPlaylistDetail = showingPlaylistsTab && openedPlaylist != null
-        val showTracksList = !showingPlaylistsTab || inPlaylistDetail
+        val inPlaylistDetail = currentTab == MainTab.PLAYLISTS && openedPlaylist != null
+        val showTracksList = currentTab == MainTab.SONGS || inPlaylistDetail
 
         songsControlsRow.visibility = if (showTracksList && hasAudio) View.VISIBLE else View.GONE
         recyclerTracks.visibility = if (showTracksList) View.VISIBLE else View.GONE
-        playlistsScroll.visibility = if (showingPlaylistsTab && !inPlaylistDetail) View.VISIBLE else View.GONE
+        playlistsScroll.visibility = if (currentTab == MainTab.PLAYLISTS && !inPlaylistDetail) View.VISIBLE else View.GONE
+        dashboardScroll.visibility = if (currentTab == MainTab.DASHBOARD) View.VISIBLE else View.GONE
 
-        btnTabSongs.background = roundedBg(if (!showingPlaylistsTab) "#2563EB" else "#1E222B", 12)
-        btnTabPlaylists.background = roundedBg(if (showingPlaylistsTab) "#2563EB" else "#1E222B", 12)
+        btnTabSongs.background = roundedBg(if (currentTab == MainTab.SONGS) "#2563EB" else "#1E222B", 12)
+        btnTabPlaylists.background = roundedBg(if (currentTab == MainTab.PLAYLISTS) "#2563EB" else "#1E222B", 12)
+        btnTabDashboard.background = roundedBg(if (currentTab == MainTab.DASHBOARD) "#2563EB" else "#1E222B", 12)
+    }
+
+    private fun renderDashboard() {
+        dashboardContainer.removeAllViews()
+        updateHeaderStatusStrip()
+
+        fun addSectionTitle(title: String) {
+            dashboardContainer.addView(TextView(this).apply {
+                text = title
+                setTextColor(Color.parseColor("#A5F3FC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                setPadding(dp(2), dp(8), dp(2), dp(8))
+            })
+        }
+
+        fun addPermissionRow(name: String, subtitle: String, granted: Boolean, onTap: () -> Unit) {
+            val card = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedBg("#1B1E26", 14)
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnClickListener { onTap() }
+            }
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            col.addView(TextView(this).apply {
+                text = name
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                typeface = Typeface.DEFAULT_BOLD
+            })
+            col.addView(TextView(this).apply {
+                text = subtitle
+                setTextColor(Color.parseColor("#9CA3AF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            val badge = TextView(this).apply {
+                text = if (granted) "🟢 Granted" else "🟠 Missing"
+                setTextColor(if (granted) Color.parseColor("#34D399") else Color.parseColor("#FBBF24"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+            }
+            card.addView(col)
+            card.addView(badge)
+            dashboardContainer.addView(card)
+        }
+
+        addSectionTitle("HYPEROS PERMISSION DASHBOARD")
+
+        addPermissionRow(
+            "Accessibility Guard",
+            "Volume-0 auto-pause & Bluetooth smart connect",
+            IslandStarterService.isEnabled(this)
+        ) {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+        }
+
+        addPermissionRow(
+            "Media / Notification Access",
+            "Controls Spotify, Mi Music & built-in sessions",
+            MediaTokenListener.isEnabled(this)
+        ) {
+            startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+        }
+
+        addPermissionRow(
+            "Audio Storage Access",
+            "Scans offline local songs via MediaStore",
+            LocalMusicRepository.hasAudioPermission(this)
+        ) {
+            audioPermLauncher.launch(LocalMusicRepository.requiredAudioPermission())
+        }
+
+        addPermissionRow(
+            "Bluetooth Connect & Scan",
+            "Auto-connects CMF Buds & reads local SoC",
+            hasBluetoothPermissions()
+        ) {
+            requestBluetoothPermissions()
+        }
+
+        addPermissionRow(
+            "Bottom Card Overlay",
+            "Displays bottom-only Bluetooth & unmute pills",
+            Settings.canDrawOverlays(this)
+        ) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }
+
+        addPermissionRow(
+            "Install Local APKs",
+            "Allows updating app from local APK file",
+            LocalApkUpdater.canInstallPackages(this)
+        ) {
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:$packageName")
+                )
+            )
+        }
+
+        // Priority Bluetooth Headset Card
+        addSectionTitle("PRIORITY BLUETOOTH HEADSET")
+        val btCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#1B1E26", 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        btCard.addView(TextView(this).apply {
+            text = "🎧  ${BluetoothSmartManager.getTargetName(this@MainActivity)}"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        btCard.addView(TextView(this).apply {
+            text = "Priority MAC: ${BluetoothSmartManager.getTargetMac(this@MainActivity)}"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(2), 0, dp(10))
+        })
+        val btBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        btBtnRow.addView(createFlatBtn("Edit MAC", "#2A2F3D") { showEditMacDialog() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        btBtnRow.addView(createFlatBtn("Pick Paired", "#2A2F3D") { showPairedDevicePicker() }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+        })
+        btBtnRow.addView(createFlatBtn("Connect", "#2563EB") {
+            BluetoothSmartManager(this@MainActivity).prioritizeTargetHeadphone()
+            Toast.makeText(this@MainActivity, "Connecting to ${BluetoothSmartManager.getTargetName(this@MainActivity)}…", Toast.LENGTH_SHORT).show()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(6)
+            }
+        })
+        btCard.addView(btBtnRow)
+        dashboardContainer.addView(btCard)
+
+        // Offline Local APK Updater Card
+        addSectionTitle("OFFLINE APP UPDATES")
+        val (curCode, curName) = LocalApkUpdater.getCurrentVersionInfo(this)
+        val updateCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#1B1E26", 14)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        updateCard.addView(TextView(this).apply {
+            text = "Installed: v$curName (Build $curCode)"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        updateCard.addView(TextView(this).apply {
+            text = "100% offline — inspects downloaded HyperIsland APKs locally"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setPadding(0, dp(2), 0, dp(10))
+        })
+        val updBtnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        updBtnRow.addView(createFlatBtn("Check for Updates", "#10B981", Color.BLACK) {
+            checkDownloadsForUpdate()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        updBtnRow.addView(createFlatBtn("Browse APK", "#2A2F3D") {
+            apkPickerLauncher.launch(arrayOf("application/vnd.android.package-archive"))
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            }
+        })
+        updateCard.addView(updBtnRow)
+        dashboardContainer.addView(updateCard)
     }
 
     private fun renderPlaylistsList() {
