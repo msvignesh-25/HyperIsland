@@ -118,7 +118,7 @@ class IslandStarterService : AccessibilityService() {
                     }
                 }
 
-                override fun onAudioInfoChanged(info: MediaController.PlaybackInfo?) {
+                override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) {
                     if (info != null && info.currentVolume == 0) {
                         checkAndPauseIfMuted()
                     }
