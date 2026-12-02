@@ -8,22 +8,49 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 
 class TrackAdapter(
     private val onTrackClick: (position: Int, track: AudioTrack) -> Unit,
-    private val onActionClick: (track: AudioTrack) -> Unit
+    private val onActionClick: (track: AudioTrack) -> Unit,
+    private val onMenuClick: (track: AudioTrack) -> Unit,
+    private val onSelectionChanged: (selectedTracks: List<AudioTrack>) -> Unit
 ) : RecyclerView.Adapter<TrackAdapter.TrackViewHolder>() {
 
     private var tracks: List<AudioTrack> = emptyList()
     private var activeTrackId: String? = null
     private var actionLabel: String = "+"
+    private var isMultiSelectMode: Boolean = false
+    private val selectedTracksOrder = mutableListOf<AudioTrack>()
 
     fun submitList(newTracks: List<AudioTrack>, actionButtonText: String = "+") {
         tracks = newTracks
         actionLabel = actionButtonText
+        notifyDataSetChanged()
+    }
+
+    fun exitMultiSelect() {
+        if (!isMultiSelectMode && selectedTracksOrder.isEmpty()) return
+        isMultiSelectMode = false
+        selectedTracksOrder.clear()
+        onSelectionChanged(emptyList())
+        notifyDataSetChanged()
+    }
+
+    private fun toggleSelection(track: AudioTrack) {
+        val existingIdx = selectedTracksOrder.indexOfFirst { it.id == track.id }
+        if (existingIdx >= 0) {
+            selectedTracksOrder.removeAt(existingIdx)
+        } else {
+            selectedTracksOrder.add(track)
+        }
+        if (selectedTracksOrder.isEmpty()) {
+            isMultiSelectMode = false
+        }
+        onSelectionChanged(selectedTracksOrder.toList())
         notifyDataSetChanged()
     }
 
@@ -53,6 +80,16 @@ class TrackAdapter(
                 setColor(Color.parseColor("#1B1E26"))
             }
             setPadding(dp(14), dp(10), dp(10), dp(10))
+        }
+
+        val cbSelect = CheckBox(ctx).apply {
+            visibility = android.view.View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
         }
 
         val textCol = LinearLayout(ctx).apply {
@@ -94,15 +131,35 @@ class TrackAdapter(
             setPadding(0, 0, 0, 0)
         }
 
+        val btnMenu = Button(ctx).apply {
+            text = "⋮"
+            isAllCaps = false
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
+            typeface = Typeface.DEFAULT_BOLD
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(10).toFloat()
+                setColor(Color.parseColor("#2A2F3D"))
+            }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(36)).apply {
+                marginStart = dp(6)
+            }
+            setPadding(0, 0, 0, 0)
+        }
+
+        row.addView(cbSelect)
         row.addView(textCol)
         row.addView(btnAction)
+        row.addView(btnMenu)
 
-        return TrackViewHolder(row, tvTitle, tvSub, btnAction)
+        return TrackViewHolder(row, cbSelect, tvTitle, tvSub, btnAction, btnMenu)
     }
 
     override fun onBindViewHolder(holder: TrackViewHolder, position: Int) {
         val track = tracks[position]
         val isActive = track.id.toString() == activeTrackId
+        val isSelected = selectedTracksOrder.any { it.id == track.id }
 
         holder.tvTitle.text = track.title
         holder.tvTitle.setTextColor(
@@ -111,16 +168,42 @@ class TrackAdapter(
         holder.tvSub.text = "${track.artist}  •  ${LocalMusicRepository.formatDuration(track.durationMs)}"
         holder.btnAction.text = actionLabel
 
-        holder.itemView.setOnClickListener { onTrackClick(position, track) }
+        holder.cbSelect.visibility = if (isMultiSelectMode) android.view.View.VISIBLE else android.view.View.GONE
+        holder.cbSelect.setOnCheckedChangeListener(null)
+        holder.cbSelect.isChecked = isSelected
+        holder.cbSelect.setOnCheckedChangeListener { _, _ -> toggleSelection(track) }
+
+        holder.btnAction.visibility = if (isMultiSelectMode) android.view.View.GONE else android.view.View.VISIBLE
+        holder.btnMenu.visibility = if (isMultiSelectMode) android.view.View.GONE else android.view.View.VISIBLE
+
+        holder.itemView.setOnClickListener {
+            if (isMultiSelectMode) {
+                toggleSelection(track)
+            } else {
+                onTrackClick(position, track)
+            }
+        }
+        holder.itemView.setOnLongClickListener {
+            if (!isMultiSelectMode) {
+                isMultiSelectMode = true
+                toggleSelection(track)
+                true
+            } else {
+                false
+            }
+        }
         holder.btnAction.setOnClickListener { onActionClick(track) }
+        holder.btnMenu.setOnClickListener { onMenuClick(track) }
     }
 
     override fun getItemCount(): Int = tracks.size
 
     class TrackViewHolder(
         itemView: LinearLayout,
+        val cbSelect: CheckBox,
         val tvTitle: TextView,
         val tvSub: TextView,
-        val btnAction: Button
+        val btnAction: Button,
+        val btnMenu: Button
     ) : RecyclerView.ViewHolder(itemView)
 }

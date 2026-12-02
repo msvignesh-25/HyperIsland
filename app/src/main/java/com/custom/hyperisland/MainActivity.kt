@@ -90,7 +90,15 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     private lateinit var tvMiniTitle: TextView
     private lateinit var tvMiniArtist: TextView
     private lateinit var btnMiniPlayPause: Button
+    private lateinit var btnMiniShuffle: Button
     private lateinit var miniProgress: ProgressBar
+
+    // Multi-select floating bar
+    private lateinit var multiSelectBar: LinearLayout
+    private lateinit var btnMultiPlayNext: Button
+    private lateinit var btnMultiAddQueue: Button
+    private var selectedTracksForQueue: List<AudioTrack> = emptyList()
+    private var isShuffleEnabled: Boolean = true
 
     // Optional Now-Playing dialog live references
     private var nowPlayingDialog: Dialog? = null
@@ -98,6 +106,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     private var npElapsed: TextView? = null
     private var npTotal: TextView? = null
     private var npPlayPause: Button? = null
+    private var npShuffle: Button? = null
     private var npTitle: TextView? = null
     private var npArtist: TextView? = null
     private var npArt: ImageView? = null
@@ -238,10 +247,256 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             Toast.makeText(this, "Player service starting… tap again", Toast.LENGTH_SHORT).show()
             return
         }
+        controller.shuffleModeEnabled = false
         val items = tracks.map { it.toMediaItem() }
         controller.setMediaItems(items, startIndex, 0L)
         controller.prepare()
         controller.play()
+        syncShuffleButtons()
+    }
+
+    private fun toggleShuffleMode() {
+        val controller = mediaController ?: return
+        isShuffleEnabled = !isShuffleEnabled
+        controller.shuffleModeEnabled = false
+
+        val currentIdx = controller.currentMediaItemIndex
+        val total = controller.mediaItemCount
+        if (currentIdx >= 0 && currentIdx + 1 < total) {
+            val upcomingStart = currentIdx + 1
+            if (isShuffleEnabled) {
+                val upcoming = (upcomingStart until total).map { controller.getMediaItemAt(it) }
+                    .shuffled(kotlin.random.Random)
+                controller.removeMediaItems(upcomingStart, total)
+                controller.addMediaItems(upcoming)
+            } else {
+                val currentMediaId = controller.currentMediaItem?.mediaId
+                val baseList = if (displayedTracks.isNotEmpty()) displayedTracks else allTracks
+                val currentPos = baseList.indexOfFirst { it.id.toString() == currentMediaId }
+                val orderedUpcoming = if (currentPos >= 0) {
+                    (baseList.drop(currentPos + 1) + baseList.take(currentPos)).map { it.toMediaItem() }
+                } else {
+                    baseList.filter { it.id.toString() != currentMediaId }.map { it.toMediaItem() }
+                }
+                controller.removeMediaItems(upcomingStart, total)
+                if (orderedUpcoming.isNotEmpty()) {
+                    controller.addMediaItems(orderedUpcoming)
+                }
+            }
+        }
+        syncShuffleButtons()
+        Toast.makeText(this, if (isShuffleEnabled) "Shuffle On" else "Shuffle Off", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun syncShuffleButtons() {
+        if (::btnMiniShuffle.isInitialized) {
+            (btnMiniShuffle.background as? GradientDrawable)?.setColor(
+                Color.parseColor(if (isShuffleEnabled) "#10B981" else "#252936")
+            )
+            btnMiniShuffle.setTextColor(if (isShuffleEnabled) Color.BLACK else Color.WHITE)
+        }
+        npShuffle?.let { btn ->
+            (btn.background as? GradientDrawable)?.setColor(
+                Color.parseColor(if (isShuffleEnabled) "#10B981" else "#232733")
+            )
+            btn.setTextColor(if (isShuffleEnabled) Color.BLACK else Color.WHITE)
+        }
+    }
+
+    private fun playNextTracks(tracks: List<AudioTrack>) {
+        if (tracks.isEmpty()) return
+        val controller = mediaController
+        if (controller == null) {
+            Toast.makeText(this, "Player service starting… tap again", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (controller.mediaItemCount == 0) {
+            playQueue(tracks, 0)
+            return
+        }
+        val nextIndex = (controller.currentMediaItemIndex + 1).coerceAtMost(controller.mediaItemCount)
+        controller.addMediaItems(nextIndex, tracks.map { it.toMediaItem() })
+        val msg = if (tracks.size == 1) "Playing next: ${tracks[0].title}" else "Playing next: ${tracks.size} songs"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun addToQueueTracks(tracks: List<AudioTrack>) {
+        if (tracks.isEmpty()) return
+        val controller = mediaController
+        if (controller == null) {
+            Toast.makeText(this, "Player service starting… tap again", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (controller.mediaItemCount == 0) {
+            playQueue(tracks, 0)
+            return
+        }
+        controller.addMediaItems(tracks.map { it.toMediaItem() })
+        val msg = if (tracks.size == 1) "Added to queue: ${tracks[0].title}" else "Added ${tracks.size} songs to queue"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showTrackMenuDialog(track: AudioTrack) {
+        val pl = openedPlaylist
+        val playlistAction = if (pl != null) "Remove from Playlist" else "Add to Playlist"
+        val options = arrayOf("Play Next", "Add to Queue", playlistAction)
+        AlertDialog.Builder(this)
+            .setTitle(track.title)
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> playNextTracks(listOf(track))
+                    1 -> addToQueueTracks(listOf(track))
+                    2 -> {
+                        if (pl != null) {
+                            PlaylistRepository.removeTrackFromPlaylist(this, pl.id, track.id)
+                            openedPlaylist = PlaylistRepository.getAllPlaylists(this).firstOrNull { it.id == pl.id }
+                            applyFilterAndSort()
+                        } else {
+                            showAddToPlaylistDialog(track)
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun showQueueBottomSheet() {
+        val controller = mediaController
+        if (controller == null || controller.mediaItemCount == 0) {
+            Toast.makeText(this, "Queue is empty", Toast.LENGTH_SHORT).show()
+            return
+        }
+
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0F1117"))
+            setPadding(dp(16), dp(20), dp(16), dp(16))
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val tvHeader = TextView(this).apply {
+            text = "Up Next Queue (${controller.mediaItemCount})"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val btnClose = createFlatBtn("✕", "#232733") { dialog.dismiss() }
+        topBar.addView(tvHeader)
+        topBar.addView(btnClose)
+        root.addView(topBar)
+
+        val listContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val scroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f
+            )
+            addView(listContainer)
+        }
+        root.addView(scroll)
+
+        fun renderQueueItems() {
+            listContainer.removeAllViews()
+            val curIdx = controller.currentMediaItemIndex
+            val total = controller.mediaItemCount
+            tvHeader.text = "Up Next Queue ($total)"
+
+            for (i in 0 until total) {
+                if (i < curIdx) continue
+                val item = controller.getMediaItemAt(i)
+                val title = item.mediaMetadata.title?.toString() ?: "Unknown Track"
+                val artist = item.mediaMetadata.artist?.toString() ?: "Unknown Artist"
+                val isCurrent = (i == curIdx)
+
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.RECTANGLE
+                        cornerRadius = dp(12).toFloat()
+                        setColor(Color.parseColor(if (isCurrent) "#1E293B" else "#1B1E26"))
+                    }
+                    setPadding(dp(12), dp(10), dp(8), dp(10))
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.MATCH_PARENT,
+                        LinearLayout.LayoutParams.WRAP_CONTENT
+                    ).apply { bottomMargin = dp(6) }
+                }
+
+                val textCol = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                    setOnClickListener {
+                        controller.seekTo(i, 0L)
+                        controller.play()
+                        renderQueueItems()
+                    }
+                }
+                val tvTitle = TextView(this).apply {
+                    text = if (isCurrent) "▶ $title" else title
+                    setTextColor(if (isCurrent) Color.parseColor("#38BDF8") else Color.WHITE)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    maxLines = 1
+                }
+                val tvSub = TextView(this).apply {
+                    text = if (isCurrent) "Now Playing • $artist" else artist
+                    setTextColor(Color.parseColor("#9CA3AF"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    maxLines = 1
+                }
+                textCol.addView(tvTitle)
+                textCol.addView(tvSub)
+                row.addView(textCol)
+
+                if (!isCurrent) {
+                    if (i > curIdx + 1) {
+                        val btnUp = createFlatBtn("↑", "#252936") {
+                            controller.moveMediaItem(i, i - 1)
+                            renderQueueItems()
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4) }
+                        }
+                        row.addView(btnUp)
+                    }
+                    if (i < total - 1) {
+                        val btnDown = createFlatBtn("↓", "#252936") {
+                            controller.moveMediaItem(i, i + 1)
+                            renderQueueItems()
+                        }.apply {
+                            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4) }
+                        }
+                        row.addView(btnDown)
+                    }
+                    val btnRemove = createFlatBtn("✕", "#7F1D1D") {
+                        controller.removeMediaItem(i)
+                        renderQueueItems()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(4) }
+                    }
+                    row.addView(btnRemove)
+                }
+
+                listContainer.addView(row)
+            }
+        }
+
+        renderQueueItems()
+        dialog.setContentView(root)
+        dialog.show()
     }
 
     private fun openSystemEqualizer() {
@@ -664,10 +919,10 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        val btnShuffle = createRoundBtn("🔀", "#232733") {
-            controller.shuffleModeEnabled = !controller.shuffleModeEnabled
-            Toast.makeText(this, if (controller.shuffleModeEnabled) "Shuffle On" else "Shuffle Off", Toast.LENGTH_SHORT).show()
+        val btnShuffle = createRoundBtn("🔀", if (isShuffleEnabled) "#10B981" else "#232733", if (isShuffleEnabled) Color.BLACK else Color.WHITE) {
+            toggleShuffleMode()
         }
+        npShuffle = btnShuffle
         val btnPrev = createRoundBtn("⏮", "#232733") { controller.seekToPreviousMediaItem() }
         val btnPlayPause = createRoundBtn("▶", "#38BDF8", Color.BLACK) {
             if (controller.isPlaying) controller.pause() else controller.play()
@@ -707,8 +962,15 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { marginStart = dp(10) }
         }
+        val btnQueue = createFlatBtn("📋 Queue", "#232733") { showQueueBottomSheet() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(10) }
+        }
         bottomTools.addView(btnEq)
         bottomTools.addView(btnSleep)
+        bottomTools.addView(btnQueue)
 
         root.addView(artView)
         root.addView(tvTitle)
@@ -966,7 +1228,16 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
 
         // Tracks RecyclerView
         trackAdapter = TrackAdapter(
-            onTrackClick = { pos, _ -> playQueue(displayedTracks, pos) },
+            onTrackClick = { pos, track ->
+                val queue = if (isShuffleEnabled) {
+                    val others = displayedTracks.filter { it.id != track.id }.shuffled(kotlin.random.Random)
+                    listOf(track) + others
+                } else {
+                    displayedTracks
+                }
+                val startIndex = if (isShuffleEnabled) 0 else pos
+                playQueue(queue, startIndex)
+            },
             onActionClick = { track ->
                 val pl = openedPlaylist
                 if (pl != null) {
@@ -975,6 +1246,19 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                     applyFilterAndSort()
                 } else {
                     showAddToPlaylistDialog(track)
+                }
+            },
+            onMenuClick = { track -> showTrackMenuDialog(track) },
+            onSelectionChanged = { selected ->
+                selectedTracksForQueue = selected
+                if (::multiSelectBar.isInitialized) {
+                    if (selected.isEmpty()) {
+                        multiSelectBar.visibility = View.GONE
+                    } else {
+                        multiSelectBar.visibility = View.VISIBLE
+                        btnMultiPlayNext.text = "Play Next (${selected.size})"
+                        btnMultiAddQueue.text = "Add to Queue (${selected.size})"
+                    }
                 }
             }
         )
@@ -1018,6 +1302,44 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             addView(dashboardContainer)
         }
         root.addView(dashboardScroll)
+
+        // Floating Multi-Select Queue Bar
+        multiSelectBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#1E293B"))
+            }
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+        btnMultiPlayNext = createFlatBtn("Play Next (0)", "#38BDF8", Color.BLACK) {
+            playNextTracks(selectedTracksForQueue)
+            trackAdapter.exitMultiSelect()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
+        }
+        btnMultiAddQueue = createFlatBtn("Add to Queue (0)", "#10B981", Color.BLACK) {
+            addToQueueTracks(selectedTracksForQueue)
+            trackAdapter.exitMultiSelect()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) }
+        }
+        val btnMultiCancel = createFlatBtn("✕", "#334155") {
+            trackAdapter.exitMultiSelect()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(38), dp(38))
+        }
+        multiSelectBar.addView(btnMultiPlayNext)
+        multiSelectBar.addView(btnMultiAddQueue)
+        multiSelectBar.addView(btnMultiCancel)
+        root.addView(multiSelectBar)
 
         // Docked Mini-Player
         miniPlayerCard = LinearLayout(this).apply {
@@ -1073,10 +1395,23 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             ).apply { marginStart = dp(6) }
         }
 
+        btnMiniShuffle = createFlatBtn("🔀", "#10B981", Color.BLACK) {
+            toggleShuffleMode()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) }
+        }
+        val btnMiniQueue = createFlatBtn("☰", "#252936") {
+            showQueueBottomSheet()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginStart = dp(4) }
+        }
+
         miniRow.addView(miniTextCol)
+        miniRow.addView(btnMiniShuffle)
         miniRow.addView(btnMiniPrev)
         miniRow.addView(btnMiniPlayPause)
         miniRow.addView(btnMiniNext)
+        miniRow.addView(btnMiniQueue)
 
         miniProgress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1332,7 +1667,8 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             Toast.makeText(this, "Playlist has no playable tracks", Toast.LENGTH_SHORT).show()
             return
         }
-        val queue = if (shuffle) tracks.shuffled() else tracks
+        isShuffleEnabled = shuffle
+        val queue = if (shuffle) tracks.shuffled(kotlin.random.Random) else tracks
         playQueue(queue, 0)
     }
 
