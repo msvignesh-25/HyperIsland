@@ -42,6 +42,8 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
@@ -74,6 +76,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     private lateinit var dashboardContainer: LinearLayout
     private lateinit var dashboardScroll: ScrollView
     private lateinit var songsControlsRow: LinearLayout
+    private lateinit var playlistDetailActionsRow: LinearLayout
     private lateinit var btnTabSongs: Button
     private lateinit var btnTabPlaylists: Button
     private lateinit var btnTabDashboard: Button
@@ -251,7 +254,8 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             }
         }
         try {
-            startActivity(intent)
+            @Suppress("DEPRECATION")
+            startActivityForResult(intent, 1001)
         } catch (_: ActivityNotFoundException) {
             try {
                 startActivity(Intent(Settings.ACTION_SOUND_SETTINGS))
@@ -918,6 +922,37 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         songsControlsRow.addView(btnSort)
         root.addView(songsControlsRow)
 
+        // Playlist Detail Actions Row (Play All / Shuffle / Back)
+        playlistDetailActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+            visibility = View.GONE
+        }
+        val btnPlaylistBack = createFlatBtn("◀ Back", "#1E222B") {
+            openedPlaylist = null
+            applyFilterAndSort()
+            refreshTabVisibility()
+        }
+        val btnPlaylistPlayAll = createFlatBtn("▶ Play All", "#2563EB") {
+            openedPlaylist?.let { playPlaylist(it, shuffle = false) }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            }
+        }
+        val btnPlaylistShuffle = createFlatBtn("🔀 Shuffle", "#10B981", Color.BLACK) {
+            openedPlaylist?.let { playPlaylist(it, shuffle = true) }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(8)
+            }
+        }
+        playlistDetailActionsRow.addView(btnPlaylistBack)
+        playlistDetailActionsRow.addView(btnPlaylistPlayAll)
+        playlistDetailActionsRow.addView(btnPlaylistShuffle)
+        root.addView(playlistDetailActionsRow)
+
         // Grant Audio Permission Button (visible only when missing)
         btnGrantAudio = createFlatBtn("Grant Audio Storage Permission to Scan Music", "#2563EB") {
             audioPermLauncher.launch(LocalMusicRepository.requiredAudioPermission())
@@ -1054,7 +1089,21 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         miniPlayerCard.addView(miniProgress)
         root.addView(miniPlayerCard)
 
+        ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
+            val topBars = insets.getInsets(
+                WindowInsetsCompat.Type.statusBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val navBars = insets.getInsets(WindowInsetsCompat.Type.navigationBars())
+            v.setPadding(
+                v.paddingLeft,
+                topBars.top + dp(12),
+                v.paddingRight,
+                navBars.bottom + dp(8)
+            )
+            insets
+        }
         setContentView(root)
+        ViewCompat.requestApplyInsets(root)
         refreshTabVisibility()
     }
 
@@ -1066,6 +1115,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         val showTracksList = currentTab == MainTab.SONGS || inPlaylistDetail
 
         songsControlsRow.visibility = if (showTracksList && hasAudio) View.VISIBLE else View.GONE
+        playlistDetailActionsRow.visibility = if (inPlaylistDetail) View.VISIBLE else View.GONE
         recyclerTracks.visibility = if (showTracksList) View.VISIBLE else View.GONE
         playlistsScroll.visibility = if (currentTab == MainTab.PLAYLISTS && !inPlaylistDetail) View.VISIBLE else View.GONE
         dashboardScroll.visibility = if (currentTab == MainTab.DASHBOARD) View.VISIBLE else View.GONE
@@ -1275,6 +1325,25 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         dashboardContainer.addView(updateCard)
     }
 
+    private fun playPlaylist(playlist: Playlist, shuffle: Boolean) {
+        val map = allTracks.associateBy { it.id }
+        val tracks = playlist.trackIds.mapNotNull { map[it] }
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "Playlist has no playable tracks", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val queue = if (shuffle) tracks.shuffled() else tracks
+        playQueue(queue, 0)
+    }
+
+    private fun formatDurationTotal(totalMs: Long): String {
+        val totalSec = (totalMs / 1000L).coerceAtLeast(0L)
+        val hours = totalSec / 3600L
+        val mins = (totalSec % 3600L) / 60L
+        val secs = totalSec % 60L
+        return if (hours > 0) "${hours}h ${mins}m" else "${mins}m ${secs}s"
+    }
+
     private fun renderPlaylistsList() {
         playlistsContainer.removeAllViews()
 
@@ -1299,21 +1368,30 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             return
         }
 
+        val trackMap = allTracks.associateBy { it.id }
+
         for (pl in playlists) {
+            val resolvedTracks = pl.trackIds.mapNotNull { trackMap[it] }
+            val totalDurationMs = resolvedTracks.sumOf { it.durationMs }
+
             val card = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
+                orientation = LinearLayout.VERTICAL
                 background = roundedBg("#1B1E26", 14)
-                setPadding(dp(14), dp(12), dp(10), dp(12))
+                setPadding(dp(14), dp(12), dp(14), dp(12))
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
                     LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(8) }
+                ).apply { bottomMargin = dp(10) }
                 setOnClickListener {
                     openedPlaylist = pl
                     applyFilterAndSort()
                     refreshTabVisibility()
                 }
+            }
+
+            val topRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
             }
 
             val info = LinearLayout(this).apply {
@@ -1323,11 +1401,11 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             info.addView(TextView(this).apply {
                 text = pl.name
                 setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
                 typeface = Typeface.DEFAULT_BOLD
             })
             info.addView(TextView(this).apply {
-                text = "${pl.trackIds.size} songs  •  Tap to open"
+                text = "${resolvedTracks.size} songs  •  ${formatDurationTotal(totalDurationMs)}"
                 setTextColor(Color.parseColor("#9CA3AF"))
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
             })
@@ -1343,9 +1421,35 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 ).apply { marginStart = dp(6) }
             }
 
-            card.addView(info)
-            card.addView(btnRename)
-            card.addView(btnDelete)
+            topRow.addView(info)
+            topRow.addView(btnRename)
+            topRow.addView(btnDelete)
+            card.addView(topRow)
+
+            val actionsRow = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+            }
+            val btnPlayAll = createFlatBtn("▶ Play All", "#2563EB") {
+                playPlaylist(pl, shuffle = false)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val btnShuffle = createFlatBtn("🔀 Shuffle", "#10B981", Color.BLACK) {
+                playPlaylist(pl, shuffle = true)
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(8)
+                }
+            }
+            actionsRow.addView(btnPlayAll)
+            actionsRow.addView(btnShuffle)
+            card.addView(actionsRow)
+
             playlistsContainer.addView(card)
         }
     }

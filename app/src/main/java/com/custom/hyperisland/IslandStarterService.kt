@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
 import android.media.AudioManager
 import android.media.AudioPlaybackConfiguration
 import android.media.session.MediaController
@@ -31,6 +32,7 @@ class IslandStarterService : AccessibilityService() {
     )
 
     private var lastToastTime = 0L
+    private val controllerCallbacks = mutableMapOf<MediaController, MediaController.Callback>()
 
     // 1. Fires instantaneously whenever hardware volume buttons are pressed
     private val volumeReceiver = object : BroadcastReceiver() {
@@ -38,6 +40,13 @@ class IslandStarterService : AccessibilityService() {
             if (intent?.action == "android.media.VOLUME_CHANGED_ACTION") {
                 checkAndPauseIfMuted()
             }
+        }
+    }
+
+    // 2. Fires when Settings.System volume changes (even if broadcast is throttled)
+    private val volumeObserver = object : ContentObserver(handler) {
+        override fun onChange(selfChange: Boolean) {
+            checkAndPauseIfMuted()
         }
     }
 
@@ -60,8 +69,14 @@ class IslandStarterService : AccessibilityService() {
         }
 
         audioManager.registerAudioPlaybackCallback(playbackCallback, handler)
+        contentResolver.registerContentObserver(
+            Settings.System.CONTENT_URI,
+            true,
+            volumeObserver
+        )
         bottomCardManager = BottomCardManager(this)
         bluetoothSmartManager = BluetoothSmartManager(this).also { it.register() }
+        syncMediaControllerCallbacks()
         checkAndPauseIfMuted()
     }
 
@@ -69,10 +84,57 @@ class IslandStarterService : AccessibilityService() {
         checkAndPauseIfMuted()
     }
 
+    private fun isVolumeMutedOrZero(): Boolean {
+        if (!::audioManager.isInitialized) return false
+        return audioManager.getStreamVolume(AudioManager.STREAM_MUSIC) == 0 ||
+            audioManager.isStreamMute(AudioManager.STREAM_MUSIC)
+    }
+
+    private fun syncMediaControllerCallbacks() {
+        val controllers = MediaTokenListener.getActiveMediaControllers(this)
+        val activeSet = controllers.filter { allowedApps.containsKey(it.packageName) }.toSet()
+
+        // Unregister callbacks for controllers no longer active
+        val iterator = controllerCallbacks.entries.iterator()
+        while (iterator.hasNext()) {
+            val (controller, cb) = iterator.next()
+            if (!activeSet.contains(controller)) {
+                try {
+                    controller.unregisterCallback(cb)
+                } catch (_: Exception) {}
+                iterator.remove()
+            }
+        }
+
+        // Register callbacks for new active controllers
+        for (controller in activeSet) {
+            if (controllerCallbacks.containsKey(controller)) continue
+            val cb = object : MediaController.Callback() {
+                override fun onPlaybackStateChanged(state: PlaybackState?) {
+                    val s = state?.state ?: return
+                    if (s == PlaybackState.STATE_PLAYING || s == PlaybackState.STATE_BUFFERING) {
+                        checkAndPauseIfMuted()
+                        handler.postDelayed({ checkAndPauseIfMuted() }, 250L)
+                    }
+                }
+
+                override fun onAudioInfoChanged(info: MediaController.PlaybackInfo?) {
+                    if (info != null && info.currentVolume == 0) {
+                        checkAndPauseIfMuted()
+                    }
+                }
+            }
+            try {
+                controller.registerCallback(cb, handler)
+                controllerCallbacks[controller] = cb
+            } catch (_: Exception) {}
+        }
+    }
+
     private fun checkAndPauseIfMuted() {
         if (!::audioManager.isInitialized) return
-        val currentVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-        if (currentVolume > 0) return
+        syncMediaControllerCallbacks()
+        if (!isVolumeMutedOrZero()) return
 
         val controllers = MediaTokenListener.getActiveMediaControllers(this)
         val pausedLabels = mutableListOf<String>()
@@ -80,8 +142,10 @@ class IslandStarterService : AccessibilityService() {
 
         for (controller in controllers) {
             val appLabel = allowedApps[controller.packageName] ?: continue
-            val isPlaying = controller.playbackState?.state == PlaybackState.STATE_PLAYING
-            if (isPlaying) {
+            val state = controller.playbackState?.state
+            val isPlayingOrBuffering = state == PlaybackState.STATE_PLAYING ||
+                state == PlaybackState.STATE_BUFFERING
+            if (isPlayingOrBuffering) {
                 controller.transportControls.pause()
                 pausedLabels.add(appLabel)
                 pausedControllers.add(controller)
@@ -120,6 +184,15 @@ class IslandStarterService : AccessibilityService() {
         try {
             unregisterReceiver(volumeReceiver)
         } catch (_: Exception) {}
+        try {
+            contentResolver.unregisterContentObserver(volumeObserver)
+        } catch (_: Exception) {}
+        controllerCallbacks.forEach { (controller, cb) ->
+            try {
+                controller.unregisterCallback(cb)
+            } catch (_: Exception) {}
+        }
+        controllerCallbacks.clear()
         if (::audioManager.isInitialized) {
             audioManager.unregisterAudioPlaybackCallback(playbackCallback)
         }
