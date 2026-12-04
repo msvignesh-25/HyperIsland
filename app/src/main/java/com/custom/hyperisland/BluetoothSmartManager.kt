@@ -2,6 +2,7 @@ package com.custom.hyperisland
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.bluetooth.BluetoothA2dp
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothDevice
@@ -75,6 +76,32 @@ class BluetoothSmartManager(private val context: Context) {
                     }, 600L)
                 }
 
+                BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED -> {
+                    val state = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+                    if (state != BluetoothProfile.STATE_CONNECTED) return
+                    val device = getParcelableDevice(intent) ?: return
+                    if (!device.address.equals(getTargetMac(context), ignoreCase = true)) return
+
+                    if (AudioPlayerService.hasLoadedQueue()) {
+                        val vol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                        if (vol > 0) {
+                            AudioPlayerService.resumePlayback()
+                        } else {
+                            val name = if (hasConnectPermission()) {
+                                device.name?.takeIf { it.isNotBlank() } ?: getTargetName(context)
+                            } else {
+                                getTargetName(context)
+                            }
+                            cardManager.showVolumeZeroPill("$name Connected") {
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                val targetVol = (maxVol * 0.35f).roundToInt().coerceAtLeast(1)
+                                audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, targetVol, 0)
+                                AudioPlayerService.resumePlayback()
+                            }
+                        }
+                    }
+                }
+
                 ACTION_BATTERY_LEVEL_CHANGED -> {
                     val device = getParcelableDevice(intent) ?: return
                     val level = intent.getIntExtra(EXTRA_BATTERY_LEVEL, -1)
@@ -99,6 +126,7 @@ class BluetoothSmartManager(private val context: Context) {
         val filter = IntentFilter().apply {
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
             addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
             addAction(ACTION_BATTERY_LEVEL_CHANGED)
             addAction(BluetoothHeadset.ACTION_VENDOR_SPECIFIC_HEADSET_EVENT)
             addCategory(BluetoothHeadset.VENDOR_SPECIFIC_HEADSET_EVENT_COMPANY_ID_CATEGORY + ".76")
@@ -124,7 +152,7 @@ class BluetoothSmartManager(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun prioritizeTargetHeadphone() {
+    fun prioritizeTargetHeadphone(onFallbackOpenSettings: (() -> Unit)? = null) {
         if (!hasConnectPermission()) return
         val btManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager ?: return
         val adapter = btManager.adapter ?: return
@@ -135,17 +163,21 @@ class BluetoothSmartManager(private val context: Context) {
             adapter.bondedDevices?.firstOrNull { it.address.equals(targetMac, ignoreCase = true) }
         } catch (_: SecurityException) {
             null
-        } ?: return
+        } ?: run {
+            onFallbackOpenSettings?.let { mainHandler.post(it) }
+            return
+        }
 
-        connectProfile(adapter, targetDevice, BluetoothProfile.A2DP)
-        connectProfile(adapter, targetDevice, BluetoothProfile.HEADSET)
+        connectProfile(adapter, targetDevice, BluetoothProfile.A2DP, onFallbackOpenSettings)
+        connectProfile(adapter, targetDevice, BluetoothProfile.HEADSET, null)
     }
 
     @SuppressLint("MissingPermission")
     private fun connectProfile(
         adapter: BluetoothAdapter,
         device: BluetoothDevice,
-        profileType: Int
+        profileType: Int,
+        onFallbackOpenSettings: (() -> Unit)?
     ) {
         adapter.getProfileProxy(context, object : BluetoothProfile.ServiceListener {
             override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
@@ -163,6 +195,7 @@ class BluetoothSmartManager(private val context: Context) {
                     } catch (_: Exception) {
                     }
                 } catch (_: Exception) {
+                    onFallbackOpenSettings?.let { mainHandler.post(it) }
                 } finally {
                     adapter.closeProfileProxy(profile, proxy)
                 }

@@ -8,6 +8,7 @@ import android.content.IntentFilter
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.media.audiofx.AudioEffect
+import android.net.Uri
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -15,11 +16,15 @@ import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import org.json.JSONArray
+import org.json.JSONObject
 import kotlin.math.roundToInt
 
 /**
@@ -80,6 +85,8 @@ class AudioPlayerService : MediaSessionService() {
             .build()
 
         currentAudioSessionId = player.audioSessionId
+        activePlayer = player
+        restorePlaybackState(player)
         if (currentAudioSessionId != C.AUDIO_SESSION_ID_UNSET && currentAudioSessionId != 0) {
             openAudioEffectSession(currentAudioSessionId)
         }
@@ -99,6 +106,8 @@ class AudioPlayerService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     checkVolumeZeroAndPause()
+                } else {
+                    savePlaybackState(player)
                 }
                 syncWidget(player)
             }
@@ -111,6 +120,7 @@ class AudioPlayerService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 syncWidget(player)
+                savePlaybackState(player)
             }
 
             override fun onMediaMetadataChanged(mediaMetadata: androidx.media3.common.MediaMetadata) {
@@ -229,6 +239,8 @@ class AudioPlayerService : MediaSessionService() {
     }
 
     override fun onDestroy() {
+        mediaSession?.player?.let { savePlaybackState(it) }
+        activePlayer = null
         try {
             unregisterReceiver(volumeReceiver)
         } catch (_: Exception) {}
@@ -247,9 +259,100 @@ class AudioPlayerService : MediaSessionService() {
         super.onDestroy()
     }
 
+    private fun savePlaybackState(player: Player) {
+        val count = player.mediaItemCount
+        if (count == 0) return
+        val array = JSONArray()
+        for (i in 0 until count) {
+            val item = player.getMediaItemAt(i)
+            val uri = item.localConfiguration?.uri?.toString() ?: continue
+            val meta = item.mediaMetadata
+            val obj = JSONObject().apply {
+                put("id", item.mediaId)
+                put("uri", uri)
+                put("title", meta.title?.toString() ?: "Unknown Track")
+                put("artist", meta.artist?.toString() ?: "Unknown Artist")
+                put("album", meta.albumTitle?.toString() ?: "")
+                put("artUri", meta.artworkUri?.toString() ?: "")
+            }
+            array.put(obj)
+        }
+        getSharedPreferences(PREFS_PLAYBACK, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_QUEUE, array.toString())
+            .putInt(KEY_INDEX, player.currentMediaItemIndex.coerceAtLeast(0))
+            .putLong(KEY_POSITION, player.currentPosition.coerceAtLeast(0L))
+            .apply()
+    }
+
+    private fun restorePlaybackState(player: Player) {
+        val prefs = getSharedPreferences(PREFS_PLAYBACK, Context.MODE_PRIVATE)
+        val raw = prefs.getString(KEY_QUEUE, null) ?: return
+        try {
+            val array = JSONArray(raw)
+            if (array.length() == 0) return
+            val items = mutableListOf<MediaItem>()
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val uriStr = obj.optString("uri")
+                if (uriStr.isBlank()) continue
+                val artStr = obj.optString("artUri")
+                val meta = MediaMetadata.Builder()
+                    .setTitle(obj.optString("title", "Unknown Track"))
+                    .setArtist(obj.optString("artist", "Unknown Artist"))
+                    .setAlbumTitle(obj.optString("album", ""))
+                    .setArtworkUri(if (artStr.isNotBlank()) Uri.parse(artStr) else null)
+                    .build()
+                items.add(
+                    MediaItem.Builder()
+                        .setMediaId(obj.optString("id", ""))
+                        .setUri(Uri.parse(uriStr))
+                        .setMediaMetadata(meta)
+                        .build()
+                )
+            }
+            if (items.isEmpty()) return
+            val savedIndex = prefs.getInt(KEY_INDEX, 0).coerceIn(0, items.lastIndex)
+            val savedPos = prefs.getLong(KEY_POSITION, 0L).coerceAtLeast(0L)
+            player.setMediaItems(items, savedIndex, savedPos)
+            player.prepare()
+        } catch (_: Exception) {
+        }
+    }
+
     companion object {
+        private const val PREFS_PLAYBACK = "hyper_island_playback"
+        private const val KEY_QUEUE = "saved_queue"
+        private const val KEY_INDEX = "saved_index"
+        private const val KEY_POSITION = "saved_position"
+
         @Volatile
         var currentAudioSessionId: Int = C.AUDIO_SESSION_ID_UNSET
             private set
+
+        @Volatile
+        private var activePlayer: Player? = null
+
+        private val staticHandler = Handler(Looper.getMainLooper())
+
+        fun hasLoadedQueue(): Boolean {
+            return (activePlayer?.mediaItemCount ?: 0) > 0
+        }
+
+        fun resumePlayback() {
+            staticHandler.post {
+                activePlayer?.let { p ->
+                    if (p.mediaItemCount > 0 && !p.isPlaying) {
+                        p.play()
+                    }
+                }
+            }
+        }
+
+        fun setPlayerVolume(volume: Float) {
+            staticHandler.post {
+                activePlayer?.volume = volume.coerceIn(0f, 1f)
+            }
+        }
     }
 }

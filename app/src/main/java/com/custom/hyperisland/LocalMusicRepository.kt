@@ -60,14 +60,37 @@ object LocalMusicRepository {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
+    private const val PREFS_NAME = "hyper_island_prefs"
+    private const val KEY_HIDE_JUNK_AUDIO = "hide_junk_audio"
+
+    fun isHideJunkAudioEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_HIDE_JUNK_AUDIO, true)
+    }
+
+    fun setHideJunkAudioEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_HIDE_JUNK_AUDIO, enabled)
+            .apply()
+    }
+
     fun scanLocalAudio(context: Context): List<AudioTrack> {
         if (!hasAudioPermission(context)) return emptyList()
 
+        val hideJunk = isHideJunkAudioEnabled(context)
         val tracks = mutableListOf<AudioTrack>()
         val collection = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             MediaStore.Audio.Media.getContentUri(MediaStore.VOLUME_EXTERNAL)
         } else {
             MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+        }
+
+        val pathColumn = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            MediaStore.Audio.Media.RELATIVE_PATH
+        } else {
+            @Suppress("DEPRECATION")
+            MediaStore.Audio.Media.DATA
         }
 
         val projection = arrayOf(
@@ -77,7 +100,9 @@ object LocalMusicRepository {
             MediaStore.Audio.Media.ALBUM,
             MediaStore.Audio.Media.ALBUM_ID,
             MediaStore.Audio.Media.DURATION,
-            MediaStore.Audio.Media.DATE_ADDED
+            MediaStore.Audio.Media.DATE_ADDED,
+            MediaStore.Audio.Media.DISPLAY_NAME,
+            pathColumn
         )
 
         val selection = "${MediaStore.Audio.Media.IS_MUSIC} != 0 AND ${MediaStore.Audio.Media.DURATION} > 1000"
@@ -97,10 +122,27 @@ object LocalMusicRepository {
             val albumIdCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
             val durationCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DURATION)
             val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATE_ADDED)
+            val displayNameCol = cursor.getColumnIndex(MediaStore.Audio.Media.DISPLAY_NAME)
+            val pathCol = cursor.getColumnIndex(pathColumn)
 
             val artBaseUri = Uri.parse("content://media/external/audio/albumart")
 
             while (cursor.moveToNext()) {
+                val durationMs = cursor.getLong(durationCol)
+                val displayName = if (displayNameCol >= 0) cursor.getString(displayNameCol) ?: "" else ""
+                val path = if (pathCol >= 0) cursor.getString(pathCol) ?: "" else ""
+
+                if (hideJunk) {
+                    if (durationMs < 30_000L) continue
+                    if (displayName.startsWith("AUD", ignoreCase = true)) continue
+                    if (path.contains("call", ignoreCase = true) ||
+                        path.contains("recordings", ignoreCase = true) ||
+                        path.contains("sound_recorder", ignoreCase = true)
+                    ) {
+                        continue
+                    }
+                }
+
                 val id = cursor.getLong(idCol)
                 val title = cursor.getString(titleCol)?.takeIf { it.isNotBlank() } ?: "Unknown Track"
                 val rawArtist = cursor.getString(artistCol)
@@ -111,7 +153,6 @@ object LocalMusicRepository {
                 }
                 val album = cursor.getString(albumCol) ?: "Unknown Album"
                 val albumId = cursor.getLong(albumIdCol)
-                val durationMs = cursor.getLong(durationCol)
                 val dateAdded = cursor.getLong(dateCol)
 
                 val contentUri = ContentUris.withAppendedId(

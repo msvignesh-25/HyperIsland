@@ -27,6 +27,9 @@ object SleepTimerManager {
         timer = object : CountDownTimer(durationMs, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 remainingMs = millisUntilFinished
+                if (millisUntilFinished <= 5000L) {
+                    AudioPlayerService.setPlayerVolume((millisUntilFinished / 5000f).coerceIn(0f, 1f))
+                }
                 listeners.forEach { it.onSleepTimerTick(millisUntilFinished) }
             }
 
@@ -35,6 +38,7 @@ object SleepTimerManager {
                 timer = null
                 onFinishAction?.invoke()
                 onFinishAction = null
+                AudioPlayerService.setPlayerVolume(1.0f)
                 listeners.forEach { it.onSleepTimerFinished() }
             }
         }.start()
@@ -47,6 +51,7 @@ object SleepTimerManager {
         timer = null
         remainingMs = 0L
         onFinishAction = null
+        AudioPlayerService.setPlayerVolume(1.0f)
         listeners.forEach { it.onSleepTimerTick(0L) }
     }
 

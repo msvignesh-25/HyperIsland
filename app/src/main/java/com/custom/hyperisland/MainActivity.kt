@@ -4,11 +4,14 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
 import android.app.Dialog
+import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
 import android.content.ActivityNotFoundException
+import android.content.BroadcastReceiver
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Color
@@ -153,11 +156,46 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         promptInstallCandidate(candidate)
     }
 
+    private var pendingAutoConnect = false
+
+    private val enableBtLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode != RESULT_OK) {
+            pendingAutoConnect = false
+        }
+    }
+
+    private val btStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action != BluetoothAdapter.ACTION_STATE_CHANGED) return
+            val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+            if (state == BluetoothAdapter.STATE_ON && pendingAutoConnect) {
+                pendingAutoConnect = false
+                val targetName = BluetoothSmartManager.getTargetName(this@MainActivity)
+                Toast.makeText(
+                    this@MainActivity,
+                    "Bluetooth ON — Connecting to $targetName...",
+                    Toast.LENGTH_SHORT
+                ).show()
+                BluetoothSmartManager(this@MainActivity).prioritizeTargetHeadphone {
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         buildUi()
         connectMediaController()
         loadLocalLibrary()
+        val btFilter = IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(btStateReceiver, btFilter, Context.RECEIVER_EXPORTED)
+        } else {
+            registerReceiver(btStateReceiver, btFilter)
+        }
     }
 
     override fun onResume() {
@@ -180,6 +218,9 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     }
 
     override fun onDestroy() {
+        try {
+            unregisterReceiver(btStateReceiver)
+        } catch (_: Exception) {}
         nowPlayingDialog?.dismiss()
         controllerFuture?.let { MediaController.releaseFuture(it) }
         mediaController = null
@@ -1607,8 +1648,29 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             }
         })
         btBtnRow.addView(createFlatBtn("Connect", "#2563EB") {
-            BluetoothSmartManager(this@MainActivity).prioritizeTargetHeadphone()
-            Toast.makeText(this@MainActivity, "Connecting to ${BluetoothSmartManager.getTargetName(this@MainActivity)}…", Toast.LENGTH_SHORT).show()
+            if (!hasBluetoothPermissions()) {
+                requestBluetoothPermissions()
+                return@createFlatBtn
+            }
+            val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+            val adapter = btManager?.adapter
+            if (adapter == null) {
+                Toast.makeText(this@MainActivity, "Bluetooth unavailable", Toast.LENGTH_SHORT).show()
+                return@createFlatBtn
+            }
+            if (adapter.isEnabled) {
+                BluetoothSmartManager(this@MainActivity).prioritizeTargetHeadphone {
+                    startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS))
+                }
+                Toast.makeText(
+                    this@MainActivity,
+                    "Connecting to ${BluetoothSmartManager.getTargetName(this@MainActivity)}…",
+                    Toast.LENGTH_SHORT
+                ).show()
+            } else {
+                pendingAutoConnect = true
+                enableBtLauncher.launch(Intent(BluetoothAdapter.ACTION_REQUEST_ENABLE))
+            }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                 marginStart = dp(6)
@@ -1616,6 +1678,19 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         })
         btCard.addView(btBtnRow)
         dashboardContainer.addView(btCard)
+
+        // Library Filter Toggle
+        addSectionTitle("LIBRARY FILTER")
+        val hideJunk = LocalMusicRepository.isHideJunkAudioEnabled(this)
+        addPermissionRow(
+            "Hide AUD* & Call Recordings",
+            "Excludes AUD* voice files, Call/Recordings & clips < 30s",
+            hideJunk
+        ) {
+            LocalMusicRepository.setHideJunkAudioEnabled(this, !hideJunk)
+            loadLocalLibrary()
+            renderDashboard()
+        }
 
         // Offline Local APK Updater Card
         addSectionTitle("OFFLINE APP UPDATES")
