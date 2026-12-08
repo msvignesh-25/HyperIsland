@@ -23,6 +23,14 @@ class TrackAdapter(
     private var tracks: List<AudioTrack> = emptyList()
     private var activeTrackId: String? = null
     private var actionLabel: String = "+"
+    private var endPaddingPx: Int = 0
+
+    fun setEndPaddingPx(px: Int) {
+        if (endPaddingPx != px) {
+            endPaddingPx = px
+            notifyDataSetChanged()
+        }
+    }
     private var isMultiSelectMode: Boolean = false
     private val selectedTracksOrder = mutableListOf<AudioTrack>()
 

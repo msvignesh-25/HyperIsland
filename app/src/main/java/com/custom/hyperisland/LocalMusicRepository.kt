@@ -198,11 +198,21 @@ object LocalMusicRepository {
             }
         }
         return when (sort) {
-            TrackSortOrder.TITLE_ASC -> filtered.sortedBy { it.title.lowercase() }
+            TrackSortOrder.TITLE_ASC -> filtered.sortedWith(
+                compareBy<AudioTrack>(
+                    { if (indexBucketChar(it.title) == '#') 0 else 1 },
+                    { it.title.lowercase() }
+                )
+            )
             TrackSortOrder.ARTIST_ASC -> filtered.sortedBy { it.artist.lowercase() }
             TrackSortOrder.DATE_ADDED_DESC -> filtered.sortedByDescending { it.dateAddedSec }
             TrackSortOrder.DURATION_DESC -> filtered.sortedByDescending { it.durationMs }
         }
+    }
+
+    fun indexBucketChar(title: String): Char {
+        val first = title.trimStart().firstOrNull()?.uppercaseChar() ?: return '#'
+        return if (first in 'A'..'Z') first else '#'
     }
 
     fun formatDuration(ms: Long): String {

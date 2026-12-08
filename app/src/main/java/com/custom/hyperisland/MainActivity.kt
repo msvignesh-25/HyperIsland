@@ -35,6 +35,7 @@ import android.view.ViewGroup
 import android.view.Window
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
@@ -74,6 +75,9 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
 
     private lateinit var trackAdapter: TrackAdapter
     private lateinit var recyclerTracks: RecyclerView
+    private lateinit var tracksFrame: FrameLayout
+    private lateinit var alphabetIndexBar: AlphabetIndexBar
+    private lateinit var tvIndexBubble: TextView
     private lateinit var playlistsContainer: LinearLayout
     private lateinit var playlistsScroll: ScrollView
     private lateinit var dashboardContainer: LinearLayout
@@ -280,6 +284,37 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         displayedTracks = LocalMusicRepository.filterAndSort(source, searchQuery, sortOrder)
         val actionText = if (openedPlaylist != null) "✕" else "+"
         trackAdapter.submitList(displayedTracks, actionText)
+        updateIndexBarVisibility()
+    }
+
+    private fun updateIndexBarVisibility() {
+        val showIndex = searchQuery.isBlank() &&
+            displayedTracks.size >= 15 &&
+            sortOrder == TrackSortOrder.TITLE_ASC &&
+            openedPlaylist == null
+        alphabetIndexBar.visibility = if (showIndex) View.VISIBLE else View.GONE
+        if (!showIndex) tvIndexBubble.visibility = View.GONE
+        trackAdapter.setEndPaddingPx(if (showIndex) dp(28) else dp(10))
+    }
+
+    private fun scrollToIndexLetter(letter: Char) {
+        if (displayedTracks.isEmpty()) return
+        val target = letter.uppercaseChar()
+        var pos = displayedTracks.indexOfFirst {
+            LocalMusicRepository.indexBucketChar(it.title) == target
+        }
+        if (pos < 0) {
+            pos = if (target == '#') {
+                0
+            } else {
+                val nextIdx = displayedTracks.indexOfFirst {
+                    val ch = LocalMusicRepository.indexBucketChar(it.title)
+                    ch != '#' && ch >= target
+                }
+                if (nextIdx >= 0) nextIdx else displayedTracks.lastIndex
+            }
+        }
+        (recyclerTracks.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(pos, 0)
     }
 
     private fun playQueue(tracks: List<AudioTrack>, startIndex: Int) {
@@ -1305,13 +1340,72 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         recyclerTracks = RecyclerView(this).apply {
             layoutManager = LinearLayoutManager(this@MainActivity)
             adapter = trackAdapter
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            addOnScrollListener(object : RecyclerView.OnScrollListener() {
+                override fun onScrolled(rv: RecyclerView, dx: Int, dy: Int) {
+                    val lm = rv.layoutManager as? LinearLayoutManager ?: return
+                    val firstPos = lm.findFirstVisibleItemPosition()
+                    if (firstPos in displayedTracks.indices) {
+                        alphabetIndexBar.setActiveLetter(
+                            LocalMusicRepository.indexBucketChar(displayedTracks[firstPos].title)
+                        )
+                    }
+                }
+            })
+        }
+
+        tvIndexBubble = TextView(this).apply {
+            setTextColor(Color.BLACK)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 22f)
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            visibility = View.GONE
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#38BDF8"))
+            }
+            elevation = dp(6).toFloat()
+            layoutParams = FrameLayout.LayoutParams(dp(52), dp(52)).apply {
+                gravity = Gravity.END or Gravity.TOP
+                marginEnd = dp(34)
+            }
+        }
+
+        alphabetIndexBar = AlphabetIndexBar(this).apply {
+            layoutParams = FrameLayout.LayoutParams(
+                dp(24),
+                FrameLayout.LayoutParams.MATCH_PARENT
+            ).apply {
+                gravity = Gravity.END
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            }
+            onLetterSelected = { letter, touchY ->
+                scrollToIndexLetter(letter)
+                tvIndexBubble.text = letter.toString()
+                tvIndexBubble.visibility = View.VISIBLE
+                val maxY = (tracksFrame.height - dp(52)).coerceAtLeast(0).toFloat()
+                tvIndexBubble.translationY = (touchY - dp(26)).coerceIn(0f, maxY)
+            }
+            onDragEnded = {
+                tvIndexBubble.visibility = View.GONE
+            }
+        }
+
+        tracksFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
+            addView(recyclerTracks)
+            addView(alphabetIndexBar)
+            addView(tvIndexBubble)
         }
-        root.addView(recyclerTracks)
+        root.addView(tracksFrame)
 
         // Playlists Container
         playlistsContainer = LinearLayout(this).apply {
