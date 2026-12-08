@@ -1005,12 +1005,18 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         npPlayPause = btnPlayPause
         val btnNext = createRoundBtn("⏭", "#232733") { controller.seekToNextMediaItem() }
         val btnRepeat = createRoundBtn("🔁", "#232733") {
-            controller.repeatMode = if (controller.repeatMode == Player.REPEAT_MODE_OFF) {
-                Player.REPEAT_MODE_ALL
-            } else {
-                Player.REPEAT_MODE_OFF
+            val nextMode = when (controller.repeatMode) {
+                Player.REPEAT_MODE_OFF -> Player.REPEAT_MODE_ALL
+                Player.REPEAT_MODE_ALL -> Player.REPEAT_MODE_ONE
+                else -> Player.REPEAT_MODE_OFF
             }
-            Toast.makeText(this, if (controller.repeatMode == Player.REPEAT_MODE_ALL) "Repeat All" else "Repeat Off", Toast.LENGTH_SHORT).show()
+            controller.repeatMode = nextMode
+            val msg = when (nextMode) {
+                Player.REPEAT_MODE_ALL -> "Repeat All"
+                Player.REPEAT_MODE_ONE -> "Repeat One"
+                else -> "Repeat Off"
+            }
+            Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
         }
 
         controlsRow.addView(btnShuffle)
@@ -1585,7 +1591,8 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
 
         songsControlsRow.visibility = if (showTracksList && hasAudio) View.VISIBLE else View.GONE
         playlistDetailActionsRow.visibility = if (inPlaylistDetail) View.VISIBLE else View.GONE
-        recyclerTracks.visibility = if (showTracksList) View.VISIBLE else View.GONE
+        tracksFrame.visibility = if (showTracksList) View.VISIBLE else View.GONE
+        updateIndexBarVisibility()
         playlistsScroll.visibility = if (currentTab == MainTab.PLAYLISTS && !inPlaylistDetail) View.VISIBLE else View.GONE
         dashboardScroll.visibility = if (currentTab == MainTab.DASHBOARD) View.VISIBLE else View.GONE
 

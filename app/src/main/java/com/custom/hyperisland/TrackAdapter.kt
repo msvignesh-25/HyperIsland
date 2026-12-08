@@ -120,8 +120,18 @@ class TrackAdapter(
             setPadding(0, dp(2), 0, 0)
         }
 
+        val tvNowPlaying = TextView(ctx).apply {
+            text = "♪ Now Playing"
+            setTextColor(Color.parseColor("#38BDF8"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            typeface = Typeface.DEFAULT_BOLD
+            visibility = android.view.View.GONE
+            setPadding(0, dp(2), 0, 0)
+        }
+
         textCol.addView(tvTitle)
         textCol.addView(tvSub)
+        textCol.addView(tvNowPlaying)
 
         val btnAction = Button(ctx).apply {
             isAllCaps = false
@@ -161,18 +171,35 @@ class TrackAdapter(
         row.addView(btnAction)
         row.addView(btnMenu)
 
-        return TrackViewHolder(row, cbSelect, tvTitle, tvSub, btnAction, btnMenu)
+        return TrackViewHolder(row, cbSelect, tvTitle, tvSub, tvNowPlaying, btnAction, btnMenu)
     }
 
     override fun onBindViewHolder(holder: TrackViewHolder, position: Int) {
         val track = tracks[position]
         val isActive = track.id.toString() == activeTrackId
         val isSelected = selectedTracksOrder.any { it.id == track.id }
+        val density = holder.itemView.resources.displayMetrics.density
+
+        holder.itemView.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = 14f * density
+            setColor(Color.parseColor(if (isActive) "#1A2838" else "#1B1E26"))
+            if (isActive) {
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#38BDF8"))
+            }
+        }
+        holder.itemView.setPadding(
+            holder.itemView.paddingLeft,
+            holder.itemView.paddingTop,
+            endPaddingPx.coerceAtLeast((10 * density).toInt()),
+            holder.itemView.paddingBottom
+        )
 
         holder.tvTitle.text = track.title
         holder.tvTitle.setTextColor(
             if (isActive) Color.parseColor("#38BDF8") else Color.WHITE
         )
+        holder.tvNowPlaying.visibility = if (isActive) android.view.View.VISIBLE else android.view.View.GONE
         holder.tvSub.text = "${track.artist}  •  ${LocalMusicRepository.formatDuration(track.durationMs)}"
         holder.btnAction.text = actionLabel
 
@@ -211,6 +238,7 @@ class TrackAdapter(
         val cbSelect: CheckBox,
         val tvTitle: TextView,
         val tvSub: TextView,
+        val tvNowPlaying: TextView,
         val btnAction: Button,
         val btnMenu: Button
     ) : RecyclerView.ViewHolder(itemView)
