@@ -123,7 +123,7 @@ class MediaTokenListener : NotificationListenerService() {
                     }
                 }
 
-                override fun onAudioInfoChanged(info: MediaController.PlaybackInfo?) {
+                override fun onAudioInfoChanged(info: MediaController.PlaybackInfo) {
                     checkAndPauseIfMuted()
                 }
             }
