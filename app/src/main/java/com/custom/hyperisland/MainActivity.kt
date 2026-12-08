@@ -752,11 +752,10 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     }
 
     private fun updateHeaderStatusStrip() {
-        val acc = if (IslandStarterService.isEnabled(this)) "🟢" else "🟠"
         val media = if (MediaTokenListener.isEnabled(this)) "🟢" else "🟠"
         val audio = if (LocalMusicRepository.hasAudioPermission(this)) "🟢" else "🟠"
         val bt = if (hasBluetoothPermissions()) "🟢" else "🟠"
-        tvHeaderStatus.text = "Offline  •  $acc Service  $media Media  $audio Audio  $bt BT"
+        tvHeaderStatus.text = "Offline  •  $media Media  $audio Audio  $bt BT"
     }
 
     private fun checkDownloadsForUpdate() {
@@ -1556,16 +1555,8 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         addSectionTitle("HYPEROS PERMISSION DASHBOARD")
 
         addPermissionRow(
-            "Accessibility Guard",
-            "Volume-0 auto-pause & Bluetooth smart connect",
-            IslandStarterService.isEnabled(this)
-        ) {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
-
-        addPermissionRow(
             "Media / Notification Access",
-            "Controls Spotify, Mi Music & built-in sessions",
+            "Controls Spotify, Mi Music, Volume-0 & BT guard",
             MediaTokenListener.isEnabled(this)
         ) {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
