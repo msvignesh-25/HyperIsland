@@ -23,6 +23,14 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import kotlin.math.roundToInt
@@ -41,7 +49,18 @@ class AudioPlayerService : MediaSessionService() {
     private lateinit var audioManager: AudioManager
     private var bottomCardManager: BottomCardManager? = null
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var widgetTickerJob: Job? = null
+    private var loggedMediaIdForCurrentPlay: String? = null
     private var lastVolumeZeroToastTime = 0L
+
+    private val noisyReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == AudioManager.ACTION_AUDIO_BECOMING_NOISY) {
+                mediaSession?.player?.pause()
+            }
+        }
+    }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -67,6 +86,12 @@ class AudioPlayerService : MediaSessionService() {
             registerReceiver(volumeReceiver, filter, Context.RECEIVER_EXPORTED)
         } else {
             registerReceiver(volumeReceiver, filter)
+        }
+        val noisyFilter = IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(noisyReceiver, noisyFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(noisyReceiver, noisyFilter)
         }
         contentResolver.registerContentObserver(
             Settings.System.CONTENT_URI,
@@ -106,7 +131,10 @@ class AudioPlayerService : MediaSessionService() {
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 if (isPlaying) {
                     checkVolumeZeroAndPause()
+                    startWidgetTicker(player)
                 } else {
+                    stopWidgetTicker()
+                    maybeLogListen(player)
                     savePlaybackState(player)
                 }
                 syncWidget(player)
@@ -119,6 +147,12 @@ class AudioPlayerService : MediaSessionService() {
             }
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
+                loggedMediaIdForCurrentPlay = null
+                if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
+                    reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
+                ) {
+                    upNextUserQueueCount = (upNextUserQueueCount - 1).coerceAtLeast(0)
+                }
                 syncWidget(player)
                 savePlaybackState(player)
             }
@@ -238,11 +272,50 @@ class AudioPlayerService : MediaSessionService() {
         })
     }
 
+    private fun startWidgetTicker(player: Player) {
+        widgetTickerJob?.cancel()
+        widgetTickerJob = serviceScope.launch {
+            while (isActive && player.isPlaying) {
+                MusicWidgetProvider.updateProgressOnly(
+                    this@AudioPlayerService,
+                    player.currentPosition,
+                    player.duration
+                )
+                maybeLogListen(player)
+                delay(1000L)
+            }
+        }
+    }
+
+    private fun stopWidgetTicker() {
+        widgetTickerJob?.cancel()
+        widgetTickerJob = null
+    }
+
+    private fun maybeLogListen(player: Player) {
+        val item = player.currentMediaItem ?: return
+        val mediaId = item.mediaId
+        if (mediaId.isBlank() || mediaId == loggedMediaIdForCurrentPlay) return
+        val pos = player.currentPosition
+        val dur = player.duration
+        val qualifies = pos >= 30_000L || (dur > 0L && pos > dur / 2L)
+        if (qualifies) {
+            loggedMediaIdForCurrentPlay = mediaId
+            val trackId = mediaId.toLongOrNull() ?: return
+            HeavyRotationStore.recordListen(this, trackId)
+        }
+    }
+
     override fun onDestroy() {
+        stopWidgetTicker()
+        serviceScope.cancel()
         mediaSession?.player?.let { savePlaybackState(it) }
         activePlayer = null
         try {
             unregisterReceiver(volumeReceiver)
+        } catch (_: Exception) {}
+        try {
+            unregisterReceiver(noisyReceiver)
         } catch (_: Exception) {}
         try {
             contentResolver.unregisterContentObserver(volumeObserver)
@@ -333,7 +406,62 @@ class AudioPlayerService : MediaSessionService() {
         @Volatile
         private var activePlayer: Player? = null
 
+        @Volatile
+        var upNextUserQueueCount: Int = 0
+            private set
+
         private val staticHandler = Handler(Looper.getMainLooper())
+
+        fun resetUserQueueCount() {
+            upNextUserQueueCount = 0
+        }
+
+        fun playNext(item: MediaItem) {
+            staticHandler.post {
+                val p = activePlayer ?: return@post
+                if (p.mediaItemCount == 0) {
+                    p.setMediaItem(item)
+                    p.prepare()
+                    p.play()
+                    upNextUserQueueCount = 0
+                } else {
+                    val insertIdx = (p.currentMediaItemIndex + 1).coerceAtMost(p.mediaItemCount)
+                    p.addMediaItem(insertIdx, item)
+                    upNextUserQueueCount++
+                }
+            }
+        }
+
+        fun addToQueue(item: MediaItem) {
+            staticHandler.post {
+                val p = activePlayer ?: return@post
+                if (p.mediaItemCount == 0) {
+                    p.setMediaItem(item)
+                    p.prepare()
+                    p.play()
+                    upNextUserQueueCount = 0
+                } else {
+                    val insertIdx = (p.currentMediaItemIndex + 1 + upNextUserQueueCount).coerceAtMost(p.mediaItemCount)
+                    p.addMediaItem(insertIdx, item)
+                    upNextUserQueueCount++
+                }
+            }
+        }
+
+        fun clearUserQueue() {
+            staticHandler.post {
+                val p = activePlayer ?: return@post
+                val count = upNextUserQueueCount
+                if (count > 0 && p.mediaItemCount > p.currentMediaItemIndex + 1) {
+                    val from = p.currentMediaItemIndex + 1
+                    val to = (from + count).coerceAtMost(p.mediaItemCount)
+                    if (to > from) {
+                        p.removeMediaItems(from, to)
+                    }
+                }
+                upNextUserQueueCount = 0
+            }
+        }
 
         fun hasLoadedQueue(): Boolean {
             return (activePlayer?.mediaItemCount ?: 0) > 0

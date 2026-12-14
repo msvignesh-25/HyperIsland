@@ -288,13 +288,13 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     }
 
     private fun updateIndexBarVisibility() {
-        val showIndex = searchQuery.isBlank() &&
+        val showIndex = currentTab == MainTab.SONGS &&
+            searchQuery.isBlank() &&
             displayedTracks.size >= 15 &&
             sortOrder == TrackSortOrder.TITLE_ASC &&
             openedPlaylist == null
         alphabetIndexBar.visibility = if (showIndex) View.VISIBLE else View.GONE
         if (!showIndex) tvIndexBubble.visibility = View.GONE
-        trackAdapter.setEndPaddingPx(if (showIndex) dp(28) else dp(10))
     }
 
     private fun scrollToIndexLetter(letter: Char) {
@@ -390,8 +390,9 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             playQueue(tracks, 0)
             return
         }
-        val nextIndex = (controller.currentMediaItemIndex + 1).coerceAtMost(controller.mediaItemCount)
-        controller.addMediaItems(nextIndex, tracks.map { it.toMediaItem() })
+        for (track in tracks.asReversed()) {
+            AudioPlayerService.playNext(track.toMediaItem())
+        }
         val msg = if (tracks.size == 1) "Playing next: ${tracks[0].title}" else "Playing next: ${tracks.size} songs"
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
@@ -407,7 +408,9 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             playQueue(tracks, 0)
             return
         }
-        controller.addMediaItems(tracks.map { it.toMediaItem() })
+        for (track in tracks) {
+            AudioPlayerService.addToQueue(track.toMediaItem())
+        }
         val msg = if (tracks.size == 1) "Added to queue: ${tracks[0].title}" else "Added ${tracks.size} songs to queue"
         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
     }
@@ -447,7 +450,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.parseColor("#0F1117"))
+            setBackgroundColor(Color.parseColor("#0A0A0D"))
             setPadding(dp(16), dp(20), dp(16), dp(16))
         }
 
@@ -490,8 +493,38 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             val total = controller.mediaItemCount
             tvHeader.text = "Up Next Queue ($total)"
 
+            val userCount = AudioPlayerService.upNextUserQueueCount.coerceAtMost((total - curIdx - 1).coerceAtLeast(0))
+            val userEndIdx = curIdx + userCount
+
+            fun addSectionHeader(title: String, showClear: Boolean = false) {
+                val headerRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(2), dp(10), dp(2), dp(6))
+                }
+                headerRow.addView(TextView(this).apply {
+                    text = title
+                    setTextColor(Color.parseColor("#D63649"))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                    typeface = Typeface.DEFAULT_BOLD
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                if (showClear) {
+                    headerRow.addView(createFlatBtn("Clear", "#222228") {
+                        AudioPlayerService.clearUserQueue()
+                        listContainer.postDelayed({ renderQueueItems() }, 80L)
+                    })
+                }
+                listContainer.addView(headerRow)
+            }
+
             for (i in 0 until total) {
                 if (i < curIdx) continue
+                if (userCount > 0 && i == curIdx + 1) {
+                    addSectionHeader("Queued by You ($userCount)", showClear = true)
+                } else if (i == userEndIdx + 1) {
+                    addSectionHeader(if (isShuffleEnabled) "Up Next (Shuffled)" else "Up Next")
+                }
                 val item = controller.getMediaItemAt(i)
                 val title = item.mediaMetadata.title?.toString() ?: "Unknown Track"
                 val artist = item.mediaMetadata.artist?.toString() ?: "Unknown Artist"
@@ -503,7 +536,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                     background = GradientDrawable().apply {
                         shape = GradientDrawable.RECTANGLE
                         cornerRadius = dp(12).toFloat()
-                        setColor(Color.parseColor(if (isCurrent) "#1E293B" else "#1B1E26"))
+                        setColor(Color.parseColor(if (isCurrent) "#2A1419" else "#16161A"))
                     }
                     setPadding(dp(12), dp(10), dp(8), dp(10))
                     layoutParams = LinearLayout.LayoutParams(
@@ -523,7 +556,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 }
                 val tvTitle = TextView(this).apply {
                     text = if (isCurrent) "▶ $title" else title
-                    setTextColor(if (isCurrent) Color.parseColor("#38BDF8") else Color.WHITE)
+                    setTextColor(if (isCurrent) Color.parseColor("#D63649") else Color.WHITE)
                     setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
                     typeface = Typeface.DEFAULT_BOLD
                     maxLines = 1
@@ -994,12 +1027,12 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(14) }
         }
-        val btnShuffle = createRoundBtn("🔀", if (isShuffleEnabled) "#10B981" else "#232733", if (isShuffleEnabled) Color.BLACK else Color.WHITE) {
+        val btnShuffle = createRoundBtn("🔀", if (isShuffleEnabled) "#D63649" else "#222228", Color.WHITE) {
             toggleShuffleMode()
         }
         npShuffle = btnShuffle
-        val btnPrev = createRoundBtn("⏮", "#232733") { controller.seekToPreviousMediaItem() }
-        val btnPlayPause = createRoundBtn("▶", "#38BDF8", Color.BLACK) {
+        val btnPrev = createRoundBtn("⏮", "#222228") { controller.seekToPreviousMediaItem() }
+        val btnPlayPause = createRoundBtn("▶", "#D63649", Color.WHITE) {
             if (controller.isPlaying) controller.pause() else controller.play()
         }
         npPlayPause = btnPlayPause
@@ -1151,7 +1184,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         titleCol.addView(TextView(this).apply {
-            text = "HyperIsland"
+            text = "Cadence"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
             typeface = Typeface.DEFAULT_BOLD
@@ -1319,16 +1352,6 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                 val startIndex = if (isShuffleEnabled) 0 else pos
                 playQueue(queue, startIndex)
             },
-            onActionClick = { track ->
-                val pl = openedPlaylist
-                if (pl != null) {
-                    PlaylistRepository.removeTrackFromPlaylist(this, pl.id, track.id)
-                    openedPlaylist = PlaylistRepository.getAllPlaylists(this).firstOrNull { it.id == pl.id }
-                    applyFilterAndSort()
-                } else {
-                    showAddToPlaylistDialog(track)
-                }
-            },
             onMenuClick = { track -> showTrackMenuDialog(track) },
             onSelectionChanged = { selected ->
                 selectedTracksForQueue = selected
@@ -1381,11 +1404,10 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         }
 
         alphabetIndexBar = AlphabetIndexBar(this).apply {
-            layoutParams = FrameLayout.LayoutParams(
-                dp(24),
-                FrameLayout.LayoutParams.MATCH_PARENT
+            layoutParams = LinearLayout.LayoutParams(
+                dp(26),
+                LinearLayout.LayoutParams.MATCH_PARENT
             ).apply {
-                gravity = Gravity.END
                 topMargin = dp(4)
                 bottomMargin = dp(4)
             }
@@ -1401,14 +1423,28 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             }
         }
 
+        val songsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+            )
+            recyclerTracks.layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                1f
+            )
+            addView(recyclerTracks)
+            addView(alphabetIndexBar)
+        }
+
         tracksFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 0,
                 1f
             )
-            addView(recyclerTracks)
-            addView(alphabetIndexBar)
+            addView(songsRow)
             addView(tvIndexBubble)
         }
         root.addView(tracksFrame)
@@ -1596,9 +1632,9 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         playlistsScroll.visibility = if (currentTab == MainTab.PLAYLISTS && !inPlaylistDetail) View.VISIBLE else View.GONE
         dashboardScroll.visibility = if (currentTab == MainTab.DASHBOARD) View.VISIBLE else View.GONE
 
-        btnTabSongs.background = roundedBg(if (currentTab == MainTab.SONGS) "#2563EB" else "#1E222B", 12)
-        btnTabPlaylists.background = roundedBg(if (currentTab == MainTab.PLAYLISTS) "#2563EB" else "#1E222B", 12)
-        btnTabDashboard.background = roundedBg(if (currentTab == MainTab.DASHBOARD) "#2563EB" else "#1E222B", 12)
+        btnTabSongs.background = roundedBg(if (currentTab == MainTab.SONGS) "#D63649" else "#16161A", 12)
+        btnTabPlaylists.background = roundedBg(if (currentTab == MainTab.PLAYLISTS) "#D63649" else "#16161A", 12)
+        btnTabDashboard.background = roundedBg(if (currentTab == MainTab.DASHBOARD) "#D63649" else "#16161A", 12)
     }
 
     private fun renderDashboard() {
@@ -1859,6 +1895,49 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             ).apply { bottomMargin = dp(12) }
         }
         playlistsContainer.addView(btnCreate)
+
+        // Pinned Smart Playlist: Weekly Heavy Rotation (rolling 7-day top 15)
+        val heavyIds = HeavyRotationStore.getTopTrackIds(this)
+        val heavyTracks = heavyIds.mapNotNull { id -> allTracks.firstOrNull { it.id == id } }
+        val heavyCard = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(14).toFloat()
+                setColor(Color.parseColor("#2A1419"))
+                setStroke(dp(1), Color.parseColor("#D63649"))
+            }
+            setPadding(dp(14), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val heavyInfo = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        heavyInfo.addView(TextView(this).apply {
+            text = "🔥 ${HeavyRotationStore.PLAYLIST_TITLE}"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            typeface = Typeface.DEFAULT_BOLD
+        })
+        heavyInfo.addView(TextView(this).apply {
+            text = if (heavyTracks.isEmpty()) "Play songs for 30s+ to build your 7-day top 15"
+            else "${heavyTracks.size} top tracks (last 7 days)"
+            setTextColor(Color.parseColor("#9CA3AF"))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        })
+        heavyCard.addView(heavyInfo)
+        if (heavyTracks.isNotEmpty()) {
+            heavyCard.addView(createFlatBtn("▶", "#D63649", Color.WHITE) {
+                isShuffleEnabled = false
+                playQueue(heavyTracks, 0)
+            })
+        }
+        playlistsContainer.addView(heavyCard)
 
         val playlists = PlaylistRepository.getAllPlaylists(this)
         if (playlists.isEmpty()) {

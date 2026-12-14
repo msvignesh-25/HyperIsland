@@ -143,6 +143,20 @@ class MusicWidgetProvider : AppWidgetProvider() {
             return views
         }
 
+        fun updateProgressOnly(context: Context, positionMs: Long, durationMs: Long) {
+            val manager = AppWidgetManager.getInstance(context)
+            val ids = manager.getAppWidgetIds(ComponentName(context, MusicWidgetProvider::class.java))
+            if (ids.isEmpty()) return
+            val progress = if (durationMs > 0L) {
+                ((positionMs * 1000L) / durationMs).toInt().coerceIn(0, 1000)
+            } else {
+                0
+            }
+            val views = RemoteViews(context.packageName, R.layout.widget_music_4x1)
+            views.setProgressBar(R.id.widget_progress, 1000, progress, false)
+            manager.partiallyUpdateAppWidget(ids, views)
+        }
+
         private fun actionPendingIntent(
             context: Context,
             action: String,

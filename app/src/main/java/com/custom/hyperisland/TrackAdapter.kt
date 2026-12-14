@@ -1,28 +1,36 @@
 package com.custom.hyperisland
 
 import android.graphics.Color
+import android.graphics.Outline
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 class TrackAdapter(
     private val onTrackClick: (position: Int, track: AudioTrack) -> Unit,
-    private val onActionClick: (track: AudioTrack) -> Unit,
     private val onMenuClick: (track: AudioTrack) -> Unit,
     private val onSelectionChanged: (selectedTracks: List<AudioTrack>) -> Unit
 ) : RecyclerView.Adapter<TrackAdapter.TrackViewHolder>() {
 
+    private val adapterScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var tracks: List<AudioTrack> = emptyList()
     private var activeTrackId: String? = null
-    private var actionLabel: String = "+"
     private var endPaddingPx: Int = 0
 
     fun setEndPaddingPx(px: Int) {
@@ -31,12 +39,12 @@ class TrackAdapter(
             notifyDataSetChanged()
         }
     }
+
     private var isMultiSelectMode: Boolean = false
     private val selectedTracksOrder = mutableListOf<AudioTrack>()
 
-    fun submitList(newTracks: List<AudioTrack>, actionButtonText: String = "+") {
+    fun submitList(newTracks: List<AudioTrack>) {
         tracks = newTracks
-        actionLabel = actionButtonText
         notifyDataSetChanged()
     }
 
@@ -85,19 +93,37 @@ class TrackAdapter(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#1B1E26"))
+                setColor(Color.parseColor("#16161A"))
             }
-            setPadding(dp(14), dp(10), dp(10), dp(10))
+            setPadding(dp(10), dp(8), dp(10), dp(8))
         }
 
         val cbSelect = CheckBox(ctx).apply {
-            visibility = android.view.View.GONE
+            visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 marginEnd = dp(6)
             }
+        }
+
+        val ivArt = ImageView(ctx).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+                marginEnd = dp(12)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(8).toFloat()
+                setColor(Color.parseColor("#222228"))
+            }
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, outline: Outline) {
+                    outline.setRoundRect(0, 0, view.width, view.height, dp(8).toFloat())
+                }
+            }
+            clipToOutline = true
         }
 
         val textCol = LinearLayout(ctx).apply {
@@ -122,32 +148,16 @@ class TrackAdapter(
 
         val tvNowPlaying = TextView(ctx).apply {
             text = "♪ Now Playing"
-            setTextColor(Color.parseColor("#38BDF8"))
+            setTextColor(Color.parseColor("#D63649"))
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
-            visibility = android.view.View.GONE
+            visibility = View.GONE
             setPadding(0, dp(2), 0, 0)
         }
 
         textCol.addView(tvTitle)
         textCol.addView(tvSub)
         textCol.addView(tvNowPlaying)
-
-        val btnAction = Button(ctx).apply {
-            isAllCaps = false
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            typeface = Typeface.DEFAULT_BOLD
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#2A2F3D"))
-            }
-            layoutParams = LinearLayout.LayoutParams(dp(38), dp(36)).apply {
-                marginStart = dp(8)
-            }
-            setPadding(0, 0, 0, 0)
-        }
 
         val btnMenu = Button(ctx).apply {
             text = "⋮"
@@ -158,20 +168,20 @@ class TrackAdapter(
             background = GradientDrawable().apply {
                 shape = GradientDrawable.RECTANGLE
                 cornerRadius = dp(10).toFloat()
-                setColor(Color.parseColor("#2A2F3D"))
+                setColor(Color.parseColor("#222228"))
             }
-            layoutParams = LinearLayout.LayoutParams(dp(34), dp(36)).apply {
-                marginStart = dp(6)
+            layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply {
+                marginStart = dp(8)
             }
             setPadding(0, 0, 0, 0)
         }
 
         row.addView(cbSelect)
+        row.addView(ivArt)
         row.addView(textCol)
-        row.addView(btnAction)
         row.addView(btnMenu)
 
-        return TrackViewHolder(row, cbSelect, tvTitle, tvSub, tvNowPlaying, btnAction, btnMenu)
+        return TrackViewHolder(row, cbSelect, ivArt, tvTitle, tvSub, tvNowPlaying, btnMenu)
     }
 
     override fun onBindViewHolder(holder: TrackViewHolder, position: Int) {
@@ -183,9 +193,9 @@ class TrackAdapter(
         holder.itemView.background = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = 14f * density
-            setColor(Color.parseColor(if (isActive) "#1A2838" else "#1B1E26"))
+            setColor(Color.parseColor(if (isActive) "#2A1419" else "#16161A"))
             if (isActive) {
-                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#38BDF8"))
+                setStroke((1f * density).toInt().coerceAtLeast(1), Color.parseColor("#D63649"))
             }
         }
         holder.itemView.setPadding(
@@ -197,19 +207,33 @@ class TrackAdapter(
 
         holder.tvTitle.text = track.title
         holder.tvTitle.setTextColor(
-            if (isActive) Color.parseColor("#38BDF8") else Color.WHITE
+            if (isActive) Color.parseColor("#D63649") else Color.WHITE
         )
-        holder.tvNowPlaying.visibility = if (isActive) android.view.View.VISIBLE else android.view.View.GONE
+        holder.tvNowPlaying.visibility = if (isActive) View.VISIBLE else View.GONE
         holder.tvSub.text = "${track.artist}  •  ${LocalMusicRepository.formatDuration(track.durationMs)}"
-        holder.btnAction.text = actionLabel
 
-        holder.cbSelect.visibility = if (isMultiSelectMode) android.view.View.VISIBLE else android.view.View.GONE
+        // Async cached thumbnail loading
+        holder.thumbJob?.cancel()
+        val cached = ThumbnailCache.getCached(track.id)
+        if (cached != null) {
+            holder.ivArt.setImageBitmap(cached)
+        } else {
+            holder.ivArt.setImageDrawable(null)
+            val resolver = holder.itemView.context.contentResolver
+            holder.thumbJob = adapterScope.launch {
+                val bmp = ThumbnailCache.loadThumbnail(resolver, track.id, track.albumArtUri, track.contentUri)
+                if (bmp != null && holder.bindingAdapterPosition == position) {
+                    holder.ivArt.setImageBitmap(bmp)
+                }
+            }
+        }
+
+        holder.cbSelect.visibility = if (isMultiSelectMode) View.VISIBLE else View.GONE
         holder.cbSelect.setOnCheckedChangeListener(null)
         holder.cbSelect.isChecked = isSelected
         holder.cbSelect.setOnCheckedChangeListener { _, _ -> toggleSelection(track) }
 
-        holder.btnAction.visibility = if (isMultiSelectMode) android.view.View.GONE else android.view.View.VISIBLE
-        holder.btnMenu.visibility = if (isMultiSelectMode) android.view.View.GONE else android.view.View.VISIBLE
+        holder.btnMenu.visibility = if (isMultiSelectMode) View.GONE else View.VISIBLE
 
         holder.itemView.setOnClickListener {
             if (isMultiSelectMode) {
@@ -227,7 +251,6 @@ class TrackAdapter(
                 false
             }
         }
-        holder.btnAction.setOnClickListener { onActionClick(track) }
         holder.btnMenu.setOnClickListener { onMenuClick(track) }
     }
 
@@ -236,10 +259,11 @@ class TrackAdapter(
     class TrackViewHolder(
         itemView: LinearLayout,
         val cbSelect: CheckBox,
+        val ivArt: ImageView,
         val tvTitle: TextView,
         val tvSub: TextView,
         val tvNowPlaying: TextView,
-        val btnAction: Button,
-        val btnMenu: Button
+        val btnMenu: Button,
+        var thumbJob: Job? = null
     ) : RecyclerView.ViewHolder(itemView)
 }
