@@ -282,8 +282,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         } ?: allTracks
 
         displayedTracks = LocalMusicRepository.filterAndSort(source, searchQuery, sortOrder)
-        val actionText = if (openedPlaylist != null) "✕" else "+"
-        trackAdapter.submitList(displayedTracks, actionText)
+        trackAdapter.submitList(displayedTracks)
         updateIndexBarVisibility()
     }
 
