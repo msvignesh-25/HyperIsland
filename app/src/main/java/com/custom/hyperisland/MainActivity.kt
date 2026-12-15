@@ -2132,7 +2132,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
                     LinearLayout.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(12) }
                 setOnClickListener {
-                    openedPlaylist = UserPlaylist(
+                    openedPlaylist = Playlist(
                         id = HeavyRotationStore.PLAYLIST_ID,
                         name = HeavyRotationStore.PLAYLIST_TITLE,
                         trackIds = heavyIds
