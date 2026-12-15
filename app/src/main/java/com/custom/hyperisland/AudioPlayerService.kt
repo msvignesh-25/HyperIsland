@@ -114,6 +114,7 @@ class AudioPlayerService : MediaSessionService() {
         restorePlaybackState(player)
         if (currentAudioSessionId != C.AUDIO_SESSION_ID_UNSET && currentAudioSessionId != 0) {
             openAudioEffectSession(currentAudioSessionId)
+            EqualizerManager.attachToSession(this, currentAudioSessionId)
         }
 
         player.addListener(object : Player.Listener {
@@ -125,6 +126,7 @@ class AudioPlayerService : MediaSessionService() {
                 currentAudioSessionId = audioSessionId
                 if (audioSessionId != C.AUDIO_SESSION_ID_UNSET && audioSessionId != 0) {
                     openAudioEffectSession(audioSessionId)
+                    EqualizerManager.attachToSession(this@AudioPlayerService, audioSessionId)
                 }
             }
 
@@ -148,6 +150,10 @@ class AudioPlayerService : MediaSessionService() {
 
             override fun onMediaItemTransition(mediaItem: androidx.media3.common.MediaItem?, reason: Int) {
                 loggedMediaIdForCurrentPlay = null
+                if (SleepTimerManager.stopAfterCurrentSong && reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO) {
+                    player.pause()
+                    SleepTimerManager.cancel()
+                }
                 if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_AUTO ||
                     reason == Player.MEDIA_ITEM_TRANSITION_REASON_SEEK
                 ) {
@@ -322,6 +328,7 @@ class AudioPlayerService : MediaSessionService() {
         } catch (_: Exception) {}
         bottomCardManager?.dismiss()
         bottomCardManager = null
+        EqualizerManager.release()
         closeAudioEffectSession(currentAudioSessionId)
         currentAudioSessionId = C.AUDIO_SESSION_ID_UNSET
         mediaSession?.run {

@@ -214,15 +214,26 @@ class TrackAdapter(
 
         // Async cached thumbnail loading
         holder.thumbJob?.cancel()
+        holder.ivArt.tag = track.id
         val cached = ThumbnailCache.getCached(track.id)
         if (cached != null) {
+            holder.ivArt.scaleType = ImageView.ScaleType.CENTER_CROP
+            holder.ivArt.setPadding(0, 0, 0, 0)
+            holder.ivArt.colorFilter = null
             holder.ivArt.setImageBitmap(cached)
         } else {
-            holder.ivArt.setImageDrawable(null)
-            val resolver = holder.itemView.context.contentResolver
+            val pad = (10 * density).toInt()
+            holder.ivArt.scaleType = ImageView.ScaleType.CENTER_INSIDE
+            holder.ivArt.setPadding(pad, pad, pad, pad)
+            holder.ivArt.setImageResource(R.drawable.ic_music_note)
+            holder.ivArt.setColorFilter(Color.parseColor("#6B7280"))
+            val ctx = holder.itemView.context
             holder.thumbJob = adapterScope.launch {
-                val bmp = ThumbnailCache.loadThumbnail(resolver, track.id, track.albumArtUri, track.contentUri)
-                if (bmp != null && holder.bindingAdapterPosition == position) {
+                val bmp = ThumbnailCache.loadThumbnail(ctx, track.id, track.albumArtUri, track.contentUri)
+                if (bmp != null && holder.ivArt.tag == track.id && holder.bindingAdapterPosition == position) {
+                    holder.ivArt.scaleType = ImageView.ScaleType.CENTER_CROP
+                    holder.ivArt.setPadding(0, 0, 0, 0)
+                    holder.ivArt.colorFilter = null
                     holder.ivArt.setImageBitmap(bmp)
                 }
             }

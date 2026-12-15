@@ -10,11 +10,39 @@ import org.json.JSONObject
 object HeavyRotationStore {
     private const val PREFS_NAME = "cadence_heavy_rotation"
     private const val KEY_LISTENS = "listen_events"
+    private const val KEY_CYCLE_START = "heavy_rotation_cycle_start_ms"
     private const val SEVEN_DAYS_MS = 7L * 24L * 60L * 60L * 1000L
+    const val PLAYLIST_ID = "__heavy_rotation__"
     const val PLAYLIST_TITLE = "Weekly Heavy Rotation"
     private const val MAX_TRACKS = 15
 
     private data class ListenEvent(val trackId: Long, val timestampMs: Long)
+
+    @Synchronized
+    fun ensureCycleInitialized(context: Context): Long {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        var start = prefs.getLong(KEY_CYCLE_START, 0L)
+        if (start <= 0L) {
+            start = System.currentTimeMillis()
+            prefs.edit().putLong(KEY_CYCLE_START, start).apply()
+        }
+        return start
+    }
+
+    @Synchronized
+    fun isReadyToDisplay(context: Context): Boolean {
+        val start = ensureCycleInitialized(context)
+        val now = System.currentTimeMillis()
+        if (now - start >= SEVEN_DAYS_MS) {
+            // Advance cycle start if more than 14 days have passed
+            if (now - start >= SEVEN_DAYS_MS * 2L) {
+                context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit().putLong(KEY_CYCLE_START, now - SEVEN_DAYS_MS).apply()
+            }
+            return true
+        }
+        return false
+    }
 
     @Synchronized
     fun recordListen(context: Context, trackId: Long) {

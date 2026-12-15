@@ -17,17 +17,40 @@ object SleepTimerManager {
     private var timer: CountDownTimer? = null
     private var remainingMs: Long = 0L
     private var onFinishAction: (() -> Unit)? = null
+    var fadeOutEnabled: Boolean = true
+    var stopAfterCurrentSong: Boolean = false
+        private set
 
     fun start(minutes: Int, onFinish: () -> Unit) {
         cancel()
         val durationMs = minutes.coerceAtLeast(1) * 60_000L
+        startMs(durationMs, onFinish)
+    }
+
+    fun startStopAfterSong(onFinish: () -> Unit) {
+        cancel()
+        stopAfterCurrentSong = true
+        onFinishAction = onFinish
+        listeners.forEach { it.onSleepTimerTick(0L) }
+    }
+
+    fun extend(minutes: Int) {
+        val action = onFinishAction ?: return
+        val newMs = remainingMs + minutes.coerceAtLeast(1) * 60_000L
+        timer?.cancel()
+        timer = null
+        startMs(newMs, action)
+    }
+
+    private fun startMs(durationMs: Long, onFinish: () -> Unit) {
         remainingMs = durationMs
         onFinishAction = onFinish
+        stopAfterCurrentSong = false
 
         timer = object : CountDownTimer(durationMs, 1000L) {
             override fun onTick(millisUntilFinished: Long) {
                 remainingMs = millisUntilFinished
-                if (millisUntilFinished <= 5000L) {
+                if (fadeOutEnabled && millisUntilFinished <= 5000L) {
                     AudioPlayerService.setPlayerVolume((millisUntilFinished / 5000f).coerceIn(0f, 1f))
                 }
                 listeners.forEach { it.onSleepTimerTick(millisUntilFinished) }
@@ -50,12 +73,13 @@ object SleepTimerManager {
         timer?.cancel()
         timer = null
         remainingMs = 0L
+        stopAfterCurrentSong = false
         onFinishAction = null
         AudioPlayerService.setPlayerVolume(1.0f)
         listeners.forEach { it.onSleepTimerTick(0L) }
     }
 
-    fun isRunning(): Boolean = timer != null && remainingMs > 0L
+    fun isRunning(): Boolean = (timer != null && remainingMs > 0L) || stopAfterCurrentSong
 
     fun getRemainingMs(): Long = remainingMs
 

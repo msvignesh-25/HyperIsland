@@ -366,15 +366,15 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
     private fun syncShuffleButtons() {
         if (::btnMiniShuffle.isInitialized) {
             (btnMiniShuffle.background as? GradientDrawable)?.setColor(
-                Color.parseColor(if (isShuffleEnabled) "#10B981" else "#252936")
+                Color.parseColor(if (isShuffleEnabled) "#D63649" else "#242429")
             )
-            btnMiniShuffle.setTextColor(if (isShuffleEnabled) Color.BLACK else Color.WHITE)
+            btnMiniShuffle.setTextColor(Color.WHITE)
         }
         npShuffle?.let { btn ->
             (btn.background as? GradientDrawable)?.setColor(
-                Color.parseColor(if (isShuffleEnabled) "#10B981" else "#232733")
+                Color.parseColor(if (isShuffleEnabled) "#D63649" else "#242429")
             )
-            btn.setTextColor(if (isShuffleEnabled) Color.BLACK else Color.WHITE)
+            btn.setTextColor(Color.WHITE)
         }
     }
 
@@ -603,6 +603,224 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         }
 
         renderQueueItems()
+        dialog.setContentView(root)
+        dialog.show()
+    }
+
+    private fun showEqualizerBottomSheet() {
+        val dialog = Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.parseColor("#0A0A0D"))
+            setPadding(dp(18), dp(22), dp(18), dp(18))
+        }
+
+        val topBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        topBar.addView(TextView(this).apply {
+            text = "Equalizer"
+            setTextColor(Color.WHITE)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val btnMaster = createFlatBtn(
+            if (EqualizerManager.isEnabled(this)) "ON" else "OFF",
+            if (EqualizerManager.isEnabled(this)) "#D63649" else "#242429"
+        ) { }
+        btnMaster.setOnClickListener {
+            val next = !EqualizerManager.isEnabled(this)
+            EqualizerManager.setEnabled(this, next)
+            btnMaster.text = if (next) "ON" else "OFF"
+            btnMaster.background = roundedBg(if (next) "#D63649" else "#242429", 10)
+        }
+        topBar.addView(btnMaster)
+        topBar.addView(createFlatBtn("✕", "#242429") { dialog.dismiss() }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { marginStart = dp(8) }
+        })
+        root.addView(topBar)
+
+        // Horizontal Preset Chips
+        val presetScroll = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val presetButtons = mutableMapOf<String, Button>()
+        val bandLabels = listOf("60Hz", "230Hz", "910Hz", "3.6kHz", "14kHz")
+        val (minMb, maxMb) = EqualizerManager.getBandRangeMb()
+        val spanMb = (maxMb - minMb).coerceAtLeast(100)
+        val bandSeekBars = mutableListOf<SeekBar>()
+        val bandDbViews = mutableListOf<TextView>()
+
+        fun refreshPresetChips() {
+            val cur = EqualizerManager.getPreset(this)
+            presetButtons.forEach { (name, btn) ->
+                btn.background = roundedBg(if (name == cur) "#D63649" else "#16161A", 14)
+            }
+        }
+
+        fun refreshBandSliders() {
+            for (i in 0 until 5) {
+                val lv = EqualizerManager.getBandLevelMb(this, i)
+                bandSeekBars.getOrNull(i)?.progress = (lv - minMb).coerceIn(0, spanMb)
+                bandDbViews.getOrNull(i)?.text = "${lv / 100} dB"
+            }
+        }
+
+        for (preset in EqualizerManager.PRESETS) {
+            val chip = createFlatBtn(preset, "#16161A") {
+                EqualizerManager.applyPreset(this, preset)
+                refreshPresetChips()
+                refreshBandSliders()
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { marginEnd = dp(8) }
+            }
+            presetButtons[preset] = chip
+            presetRow.addView(chip)
+        }
+        presetScroll.addView(presetRow)
+        root.addView(presetScroll)
+        refreshPresetChips()
+
+        // 5-Band Sliders Card
+        val bandsCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#16161A", 14)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(14) }
+        }
+        for (i in 0 until 5) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = if (i < 4) dp(10) else 0 }
+            }
+            val tvFreq = TextView(this).apply {
+                text = bandLabels[i]
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(dp(52), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            val tvDb = TextView(this).apply {
+                setTextColor(Color.parseColor("#D63649"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+                gravity = Gravity.END
+                layoutParams = LinearLayout.LayoutParams(dp(48), LinearLayout.LayoutParams.WRAP_CONTENT)
+            }
+            val sb = SeekBar(this).apply {
+                max = spanMb
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D63649"))
+                thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D63649"))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            val lv = minMb + progress
+                            EqualizerManager.setBandLevelMb(this@MainActivity, i, lv)
+                            tvDb.text = "${lv / 100} dB"
+                            refreshPresetChips()
+                        }
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            }
+            bandSeekBars.add(sb)
+            bandDbViews.add(tvDb)
+            row.addView(tvFreq)
+            row.addView(sb)
+            row.addView(tvDb)
+            bandsCard.addView(row)
+        }
+        refreshBandSliders()
+        root.addView(bandsCard)
+
+        // Bass Boost & Virtualizer Card
+        val fxCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = roundedBg("#16161A", 14)
+            setPadding(dp(14), dp(14), dp(14), dp(14))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(16) }
+        }
+        fun addFxSlider(label: String, initialPct: Int, onChange: (Int) -> Unit) {
+            val hdr = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            hdr.addView(TextView(this).apply {
+                text = label
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+                typeface = Typeface.DEFAULT_BOLD
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            })
+            val tvPct = TextView(this).apply {
+                text = "$initialPct%"
+                setTextColor(Color.parseColor("#D63649"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            }
+            hdr.addView(tvPct)
+            fxCard.addView(hdr)
+            fxCard.addView(SeekBar(this).apply {
+                max = 100
+                progress = initialPct
+                progressTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D63649"))
+                thumbTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D63649"))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(8) }
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        if (fromUser) {
+                            tvPct.text = "$progress%"
+                            onChange(progress)
+                        }
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) {}
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) {}
+                })
+            })
+        }
+        addFxSlider("Bass Boost", EqualizerManager.getBassPercent(this)) {
+            EqualizerManager.setBassPercent(this, it)
+        }
+        addFxSlider("Soundstage / Virtualizer", EqualizerManager.getVirtualizerPercent(this)) {
+            EqualizerManager.setVirtualizerPercent(this, it)
+        }
+        root.addView(fxCard)
+
+        root.addView(createFlatBtn("Open System EQ", "#242429") {
+            dialog.dismiss()
+            openSystemEqualizer()
+        })
+
         dialog.setContentView(root)
         dialog.show()
     }
@@ -1068,7 +1286,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val btnEq = createFlatBtn("🎛 Equalizer", "#232733") { openSystemEqualizer() }
+        val btnEq = createFlatBtn("🎛 Equalizer", "#242429") { showEqualizerBottomSheet() }
         val btnSleep = createFlatBtn("⏱ Sleep Timer", "#232733") { showSleepTimerDialog() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1203,7 +1421,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         }
         titleCol.addView(tvHeaderStatus)
 
-        val btnEq = createFlatBtn("🎛 EQ", "#1E222B") { openSystemEqualizer() }
+        val btnEq = createFlatBtn("🎛 EQ", "#16161A") { showEqualizerBottomSheet() }
         btnTimerHeader = createFlatBtn("⏱ Timer", "#1E222B") { showSleepTimerDialog() }.apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -1555,7 +1773,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         miniTextCol.addView(tvMiniArtist)
 
         val btnMiniPrev = createFlatBtn("⏮", "#252936") { mediaController?.seekToPreviousMediaItem() }
-        btnMiniPlayPause = createFlatBtn("▶", "#38BDF8", Color.BLACK) {
+        btnMiniPlayPause = createFlatBtn("▶", "#D63649", Color.WHITE) {
             mediaController?.let { if (it.isPlaying) it.pause() else it.play() }
         }.apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -1570,7 +1788,7 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
             ).apply { marginStart = dp(6) }
         }
 
-        btnMiniShuffle = createFlatBtn("🔀", "#10B981", Color.BLACK) {
+        btnMiniShuffle = createFlatBtn("🔀", "#D63649", Color.WHITE) {
             toggleShuffleMode()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(4) }
@@ -1895,48 +2113,58 @@ class MainActivity : AppCompatActivity(), SleepTimerManager.Listener {
         }
         playlistsContainer.addView(btnCreate)
 
-        // Pinned Smart Playlist: Weekly Heavy Rotation (rolling 7-day top 15)
-        val heavyIds = HeavyRotationStore.getTopTrackIds(this)
-        val heavyTracks = heavyIds.mapNotNull { id -> allTracks.firstOrNull { it.id == id } }
-        val heavyCard = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dp(14).toFloat()
-                setColor(Color.parseColor("#2A1419"))
-                setStroke(dp(1), Color.parseColor("#D63649"))
+        // Pinned Smart Playlist: Weekly Heavy Rotation (hidden during Week 0)
+        if (HeavyRotationStore.isReadyToDisplay(this)) {
+            val heavyIds = HeavyRotationStore.getTopTrackIds(this)
+            val heavyTracks = heavyIds.mapNotNull { id -> allTracks.firstOrNull { it.id == id } }
+            val heavyCard = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.RECTANGLE
+                    cornerRadius = dp(14).toFloat()
+                    setColor(Color.parseColor("#2A1419"))
+                    setStroke(dp(1), Color.parseColor("#D63649"))
+                }
+                setPadding(dp(14), dp(12), dp(12), dp(12))
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+                setOnClickListener {
+                    openedPlaylist = UserPlaylist(
+                        id = HeavyRotationStore.PLAYLIST_ID,
+                        name = HeavyRotationStore.PLAYLIST_TITLE,
+                        trackIds = heavyIds
+                    )
+                    applyFilterAndSort()
+                    refreshTabVisibility()
+                }
             }
-            setPadding(dp(14), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(12) }
-        }
-        val heavyInfo = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        }
-        heavyInfo.addView(TextView(this).apply {
-            text = "🔥 ${HeavyRotationStore.PLAYLIST_TITLE}"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-            typeface = Typeface.DEFAULT_BOLD
-        })
-        heavyInfo.addView(TextView(this).apply {
-            text = if (heavyTracks.isEmpty()) "Play songs for 30s+ to build your 7-day top 15"
-            else "${heavyTracks.size} top tracks (last 7 days)"
-            setTextColor(Color.parseColor("#9CA3AF"))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-        })
-        heavyCard.addView(heavyInfo)
-        if (heavyTracks.isNotEmpty()) {
-            heavyCard.addView(createFlatBtn("▶", "#D63649", Color.WHITE) {
-                isShuffleEnabled = false
-                playQueue(heavyTracks, 0)
+            val heavyInfo = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            heavyInfo.addView(TextView(this).apply {
+                text = "🔥 ${HeavyRotationStore.PLAYLIST_TITLE}"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+                typeface = Typeface.DEFAULT_BOLD
             })
+            heavyInfo.addView(TextView(this).apply {
+                text = "${heavyTracks.size} top tracks (last 7 days)"
+                setTextColor(Color.parseColor("#9CA3AF"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            })
+            heavyCard.addView(heavyInfo)
+            if (heavyTracks.isNotEmpty()) {
+                heavyCard.addView(createFlatBtn("▶", "#D63649", Color.WHITE) {
+                    isShuffleEnabled = false
+                    playQueue(heavyTracks, 0)
+                })
+            }
+            playlistsContainer.addView(heavyCard)
         }
-        playlistsContainer.addView(heavyCard)
 
         val playlists = PlaylistRepository.getAllPlaylists(this)
         if (playlists.isEmpty()) {
